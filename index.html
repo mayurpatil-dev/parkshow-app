@@ -170,6 +170,10 @@
       return a0 < b1 && a1 > b0;
     }
 
+    function isPrivateLanUrl(url) {
+      return /^http:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.0\.0\.1)/i.test(String(url || '').trim());
+    }
+
     // Application UI State
     let ui = {
       authView: 'otp', // 'otp' | 'platform'
@@ -209,6 +213,9 @@
 
     function buildInitialData() {
       const today = getLocalDateStr(0);
+      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+      const defaultExpressOrigin = isHttpHosted ? window.location.origin : 'http://localhost:3000';
+
       return {
         locations: [
           {
@@ -326,17 +333,18 @@
         ],
         smsGateway: {
           enabled: true,
-          mode: (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? 'express' : 'direct',
+          mode: isHttpHosted ? 'express' : 'direct',
           endpointUrl: 'http://192.168.213.230:8082',
           authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
           simSlot: 0,
-          expressUrl: (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? window.location.origin : 'http://localhost:3000'
+          expressUrl: defaultExpressOrigin
         }
       };
     }
 
     function getStore() {
-      const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+      const defaultExpressOrigin = isHttpHosted ? window.location.origin : 'http://localhost:3000';
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) {
@@ -349,15 +357,15 @@
         if (!parsed.smsGateway || parsed.smsGateway.authToken === 'YOUR_TRACCAR_TOKEN') {
           parsed.smsGateway = {
             enabled: true,
-            mode: isLocalhost ? 'express' : 'direct',
+            mode: isHttpHosted ? 'express' : 'direct',
             endpointUrl: 'http://192.168.213.230:8082',
             authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
             simSlot: 0,
-            expressUrl: isLocalhost ? window.location.origin : 'http://localhost:3000'
+            expressUrl: defaultExpressOrigin
           };
-        } else if (isLocalhost && parsed.smsGateway.mode === 'direct' && !parsed.smsGateway.manualMode) {
+        } else if (isHttpHosted && !parsed.smsGateway.manualMode) {
           parsed.smsGateway.mode = 'express';
-          parsed.smsGateway.expressUrl = window.location.origin;
+          parsed.smsGateway.expressUrl = defaultExpressOrigin;
         }
         if (Array.isArray(parsed.locations)) {
           parsed.locations.forEach((loc, idx) => {
@@ -511,7 +519,6 @@
         return;
       }
 
-      // Clicking the already-selected bay releases the hold
       if (ui.selectedBayId === bayId) {
         releaseMyLocks();
         renderApp();
@@ -531,7 +538,6 @@
         return;
       }
 
-      // Remove any prior hold from this tab and create new 2-minute hold
       db.locks = db.locks.filter(l => l.holderTab !== CLIENT_TAB_ID);
       const lockSec = Number(loc.lockDurationSec || 120);
       db.locks.push({
@@ -549,7 +555,6 @@
       renderApp();
     }
 
-    // Live 1-second timer for active 2-minute bay lock countdowns
     setInterval(() => {
       const sess = getSession();
       if (!sess || sess.role !== 'driver' || ui.driverView !== 'booking') return;
@@ -574,7 +579,6 @@
       }
     }, 1000);
 
-    // Multi-tab real-time synchronization
     window.addEventListener('storage', (event) => {
       if (event.key === STORAGE_KEY) {
         const db = getStore();
@@ -587,7 +591,7 @@
 
     /**
      * ============================================================================
-     * TRACCAR HOTSPOT & EXPRESS OTP SERVICE
+     * TRACCAR HOTSPOT & EXPRESS / VERCEL OTP SERVICE
      * ============================================================================
      */
     const otpStore = new Map();
@@ -625,16 +629,19 @@
     async function sendOtpTraccar(phoneNumber, skipCooldown = false) {
       const phone = formatIndianNumber(phoneNumber);
       const db = getStore();
+      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+      const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      const isPublicCloudHost = isHttpHosted && !isLocalhost;
+
       const gateway = db.smsGateway || {
         enabled: true,
-        mode: 'direct',
+        mode: isHttpHosted ? 'express' : 'direct',
         endpointUrl: 'http://192.168.213.230:8082',
         authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
         simSlot: 0,
-        expressUrl: 'http://localhost:3000'
+        expressUrl: isHttpHosted ? window.location.origin : 'http://localhost:3000'
       };
 
-      // 60-second cooldown to protect SIM's 100 SMS/day limit
       const existing = otpStore.get(phone);
       if (!skipCooldown && existing && Date.now() < existing.cooldownUntil) {
         const waitSec = Math.ceil((existing.cooldownUntil - Date.now()) / 1000);
@@ -646,7 +653,6 @@
         };
       }
 
-      // Generate 6-digit OTP & store with 5-minute expiration + 60-second cooldown
       const otp = Math.floor(100000 + Math.random() * 900000).toString();
       otpStore.set(phone, {
         otp,
@@ -655,29 +661,29 @@
       });
 
       if (!gateway.enabled) {
-        return { otp, deliveredViaSms: false, reason: 'SMS gateway disabled in settings' };
+        return { otp, deliveredViaSms: false, reason: 'SMS gateway disabled in settings.' };
+      }
+
+      // When hosted on Vercel (HTTPS), a private 192.168.x.x hotspot IP cannot be reached directly
+      // unless tunneled to a public HTTPS URL (e.g. ngrok / Cloudflare Tunnel / Pinggy)
+      if (isPublicCloudHost && isPrivateLanUrl(gateway.endpointUrl)) {
+        return {
+          otp,
+          deliveredViaSms: false,
+          usedLocalFallback: true,
+          reason: 'Hosted on HTTPS cloud (private 192.168.x.x hotspot IP requires an HTTPS tunnel for live SIM SMS).'
+        };
       }
 
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
-      const targetUrl = gateway.mode === 'express'
-        ? `${(gateway.expressUrl || 'http://localhost:3000').replace(/\/$/, '')}/send-otp`
-        : gateway.endpointUrl;
+      const expressBase = (gateway.expressUrl && (!isPublicCloudHost || !isPrivateLanUrl(gateway.expressUrl)))
+        ? gateway.expressUrl.replace(/\/$/, '')
+        : (isHttpHosted ? window.location.origin : 'http://localhost:3000');
 
-      // Browsers block http:// LAN requests when the page is served over https:// (Mixed Content)
-      if (
-        typeof window !== 'undefined' &&
-        window.location &&
-        window.location.protocol === 'https:' &&
-        /^http:\/\/(?!localhost|127\.0\.0\.1)/i.test(targetUrl)
-      ) {
-        clearTimeout(timeoutId);
-        return {
-          otp,
-          deliveredViaSms: false,
-          reason: 'HTTPS preview cannot reach local HTTP IP directly; open locally on your hotspot to send live SMS.'
-        };
-      }
+      const targetUrl = gateway.mode === 'express'
+        ? `${expressBase}/send-otp`
+        : gateway.endpointUrl;
 
       try {
         if (gateway.mode === 'express') {
@@ -698,13 +704,13 @@
             return {
               otp,
               deliveredViaSms: false,
-              reason: data.error || `Express OTP server returned status ${response.status}`
+              usedLocalFallback: true,
+              reason: data.error || `OTP server returned status ${response.status}.`
             };
           }
           return { otp, deliveredViaSms: true, viaExpress: true };
         }
 
-        // Direct Traccar Hotspot request (SIM Slot 1 = 0)
         const response = await fetch(targetUrl, {
           method: 'POST',
           headers: {
@@ -728,15 +734,13 @@
         return { otp, deliveredViaSms: true };
       } catch (error) {
         clearTimeout(timeoutId);
-        console.warn('Traccar OTP gateway fallback:', error && error.message ? error.message : 'Network unreachable');
         const reason = gateway.mode === 'express'
-          ? `Local Express server (${targetUrl}) unreachable. Ensure "node server.js" is running.`
-          : error && error.name === 'AbortError'
-            ? 'Traccar gateway timed out. Check phone hotspot & IP.'
-            : 'Traccar gateway unreachable from this browser. Ensure phone hotspot and Traccar are ON.';
+          ? `Server (${targetUrl}) could not reach Traccar.`
+          : 'Traccar gateway unreachable from this browser.';
         return {
           otp,
           deliveredViaSms: false,
+          usedLocalFallback: true,
           reason
         };
       }
@@ -774,12 +778,12 @@
       startOtpCooldownTicker(formattedPhone);
 
       if (result.deliveredViaSms) {
-        notify(`OTP sent successfully to <strong class="tabular-nums">${formattedPhone}</strong>.`, 'success', 6000);
+        notify(`OTP sent via SMS to <strong class="tabular-nums">${formattedPhone}</strong>.`, 'success', 6000);
       } else {
         notify(
-          `${result.reason} Fallback OTP: <strong class="tabular-nums tracking-wider">${result.otp}</strong> <button type="button" onclick="const el=document.getElementById('otp-code-input'); if(el){el.value='${result.otp}'; el.focus();}" class="ml-1.5 underline font-semibold text-amber-300 hover:text-white">Fill OTP</button>`,
+          `${result.reason} One-tap OTP: <strong class="tabular-nums tracking-wider">${result.otp}</strong> <button type="button" onclick="const el=document.getElementById('otp-code-input'); if(el){el.value='${result.otp}'; el.focus();}" class="ml-1.5 underline font-semibold text-amber-300 hover:text-white">Fill OTP</button>`,
           'neutral',
-          12000
+          15000
         );
       }
     }
@@ -795,33 +799,10 @@
         return;
       }
 
-      const db = getStore();
-      const gateway = db.smsGateway || {};
+      const record = otpStore.get(formattedPhone);
 
-      // If Express OTP server mode is active, verify against /verify-otp
-      if (gateway.mode === 'express') {
-        try {
-          const expressBase = (gateway.expressUrl || 'http://localhost:3000').replace(/\/$/, '');
-          const res = await fetch(`${expressBase}/verify-otp`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ phone: formattedPhone, code: enteredCode })
-          });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            notify(data.error || 'Incorrect OTP', 'error');
-            return;
-          }
-        } catch (err) {
-          notify('Unable to reach OTP verification server at ' + (gateway.expressUrl || 'http://localhost:3000'), 'error');
-          return;
-        }
-      } else {
-        const record = otpStore.get(formattedPhone);
-        if (!record) {
-          notify('No OTP found for this number. Please request a new one.', 'error');
-          return;
-        }
+      // Verify against local/in-memory OTP record first if present
+      if (record) {
         if (Date.now() > record.expiresAt) {
           otpStore.delete(formattedPhone);
           notify('OTP expired. Please request a new one.', 'error');
@@ -831,8 +812,28 @@
           notify('Incorrect OTP', 'error');
           return;
         }
-        // Clear OTP once verified so it cannot be reused
         otpStore.delete(formattedPhone);
+      } else {
+        // Fallback to backend /verify-otp if OTP was issued directly on server
+        const db = getStore();
+        const gateway = db.smsGateway || {};
+        const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
+        const expressBase = isHttpHosted ? window.location.origin : (gateway.expressUrl || 'http://localhost:3000').replace(/\/$/, '');
+        try {
+          const res = await fetch(`${expressBase}/verify-otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone: formattedPhone, code: enteredCode })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            notify(data.error || 'Incorrect or expired OTP.', 'error');
+            return;
+          }
+        } catch (err) {
+          notify('No active OTP found. Please request a new OTP.', 'error');
+          return;
+        }
       }
 
       if (otpCooldownTimer) {
@@ -1090,7 +1091,6 @@
       if (!b) return;
       const loc = db.locations.find(l => l.id === b.locationId);
 
-      // Deterministic clean SVG QR matrix based on booking ID
       const seed = bookingId.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
       let cells = '';
       for (let r = 0; r < 9; r++) {
@@ -1507,17 +1507,17 @@
       const endpointUrl = document.getElementById('dev-sms-url').value.trim();
       const authToken = document.getElementById('dev-sms-token').value.trim();
       const simSlot = Number(document.getElementById('dev-sms-slot').value);
-      const expressUrl = document.getElementById('dev-sms-express-url').value.trim() || 'http://localhost:3000';
+      const expressUrl = document.getElementById('dev-sms-express-url').value.trim() || window.location.origin;
       const enabled = document.getElementById('dev-sms-enabled').checked;
 
       if (!endpointUrl || !authToken) {
-        notify('Traccar Hotspot URL and Authorization Token are required.', 'error');
+        notify('Traccar Gateway URL and Authorization Token are required.', 'error');
         return;
       }
 
       db.smsGateway = { enabled, mode, endpointUrl, authToken, simSlot, expressUrl, manualMode: true };
       saveStore(db);
-      notify('Traccar Hotspot OTP configuration saved.', 'success');
+      notify('Traccar OTP configuration saved.', 'success');
       renderApp();
     }
 
@@ -1649,7 +1649,7 @@
                       </div>
                     </div>
                     <button type="submit" ${ui.otpSending ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-lg ${ui.otpSending ? 'bg-blue-400 cursor-wait' : 'bg-blue-700 hover:bg-blue-800'} text-white text-sm font-medium transition">
-                      ${ui.otpSending ? 'Sending OTP via SMS...' : 'Send 6-Digit OTP'}
+                      ${ui.otpSending ? 'Sending OTP...' : 'Send 6-Digit OTP'}
                     </button>
                   </form>
                 ` : `
@@ -2133,7 +2133,6 @@
           </div>
 
           <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <!-- Left 4 Columns: Walk-In Offline Booking -->
             <div class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
               <h2 class="text-sm font-semibold text-slate-900 mb-4">Walk-In Vehicle Check-In</h2>
               <form onsubmit="gateCheckInWalkIn(event)" class="space-y-3.5">
@@ -2168,7 +2167,6 @@
               </form>
             </div>
 
-            <!-- Right 8 Columns: Active Reservations & Gate Queue -->
             <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
               <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
                 <h2 class="text-sm font-semibold text-slate-900">Active Reservations &amp; On-Site Vehicles</h2>
@@ -2254,7 +2252,6 @@
             </div>
           </div>
 
-          <!-- Admin Sub-Navigation -->
           <div class="mt-6 flex items-center gap-2 border-b border-slate-200">
             ${[
               { id: 'bays', label: 'Slot Management' },
@@ -2426,13 +2423,14 @@
      */
     function renderDeveloperPortal(db) {
       const mrr = db.locations.reduce((acc, l) => acc + (l.subscription.status === 'ACTIVE' ? l.subscription.monthlyBilling : 0), 0);
+      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
       const gateway = db.smsGateway || {
         enabled: true,
-        mode: 'direct',
+        mode: isHttpHosted ? 'express' : 'direct',
         endpointUrl: 'http://192.168.213.230:8082',
         authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
         simSlot: 0,
-        expressUrl: 'http://localhost:3000'
+        expressUrl: isHttpHosted ? window.location.origin : 'http://localhost:3000'
       };
 
       return `
@@ -2449,7 +2447,6 @@
             </div>
           </div>
 
-          <!-- Platform Tabs -->
           <div class="mt-6 flex items-center gap-2 border-b border-slate-200">
             ${[
               { id: 'subscriptions', label: 'Locations & Subscriptions' },
@@ -2464,8 +2461,8 @@
           ${ui.devTab === 'sms' ? `
             <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6">
-                <h2 class="text-sm font-semibold text-slate-900">Traccar Hotspot &amp; OTP Server Configuration</h2>
-                <p class="text-xs text-slate-500 mt-1 mb-5">Configure direct Traccar Hotspot dispatch (<span class="font-mono text-slate-700">slot: ${gateway.simSlot ?? 0}</span>) or route through your Node.js Express server (<span class="font-mono text-slate-700">/send-otp</span> &amp; <span class="font-mono text-slate-700">/verify-otp</span>).</p>
+                <h2 class="text-sm font-semibold text-slate-900">Traccar SMS Gateway Configuration</h2>
+                <p class="text-xs text-slate-500 mt-1 mb-5">When hosted on Vercel (<span class="font-mono text-slate-700">https://</span>), enter a public HTTPS tunnel URL (from ngrok or Pinggy) below to send live SIM SMS from the cloud.</p>
 
                 <form onsubmit="devSaveSmsGateway(event)" class="space-y-4">
                   <label class="flex items-center justify-between p-3.5 rounded-lg border border-slate-200 cursor-pointer">
@@ -2480,8 +2477,8 @@
                     <div>
                       <label class="block text-xs font-medium text-slate-700 mb-1.5">Dispatch Mode</label>
                       <select id="dev-sms-mode" class="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none">
-                        <option value="direct" ${gateway.mode !== 'express' ? 'selected' : ''}>Direct Traccar Hotspot</option>
-                        <option value="express" ${gateway.mode === 'express' ? 'selected' : ''}>Node.js Express Server (localhost:3000)</option>
+                        <option value="express" ${gateway.mode === 'express' ? 'selected' : ''}>Backend Server (/send-otp)</option>
+                        <option value="direct" ${gateway.mode !== 'express' ? 'selected' : ''}>Direct Browser Request</option>
                       </select>
                     </div>
                     <div>
@@ -2494,8 +2491,8 @@
                   </div>
 
                   <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Traccar Hotspot URL</label>
-                    <input id="dev-sms-url" type="url" required value="${gateway.endpointUrl}" placeholder="http://192.168.213.230:8082" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Traccar Gateway URL (Local IP or Public HTTPS Tunnel)</label>
+                    <input id="dev-sms-url" type="url" required value="${gateway.endpointUrl}" placeholder="http://192.168.213.230:8082 or https://xxxx.ngrok-free.app" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
                   </div>
 
                   <div>
@@ -2504,8 +2501,8 @@
                   </div>
 
                   <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Express OTP Server URL (when Express mode is selected)</label>
-                    <input id="dev-sms-express-url" type="url" value="${gateway.expressUrl || 'http://localhost:3000'}" placeholder="http://localhost:3000" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">API Server Origin</label>
+                    <input id="dev-sms-express-url" type="url" value="${isHttpHosted ? window.location.origin : (gateway.expressUrl || 'http://localhost:3000')}" placeholder="http://localhost:3000" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
                   </div>
 
                   <button type="submit" class="px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
@@ -2516,7 +2513,7 @@
 
               <div class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-6">
                 <h2 class="text-sm font-semibold text-slate-900">Test SIM OTP Delivery</h2>
-                <p class="text-xs text-slate-500 mt-1 mb-5">Send a test OTP (<span class="font-mono text-slate-700">ParkShow OTP Is XXXXXX</span>) via <span class="font-mono text-slate-700">${gateway.mode === 'express' ? (gateway.expressUrl || 'http://localhost:3000') : gateway.endpointUrl}</span>.</p>
+                <p class="text-xs text-slate-500 mt-1 mb-5">Send a test OTP (<span class="font-mono text-slate-700">ParkShow OTP Is XXXXXX</span>) via <span class="font-mono text-slate-700">${gateway.endpointUrl}</span>.</p>
 
                 <form onsubmit="devTestSmsGateway(event)" class="space-y-4">
                   <div>
@@ -2534,7 +2531,6 @@
             </div>
           ` : `
             <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <!-- Left 4 Columns: Provision New Location -->
               <div class="lg:col-span-4">
                 <div class="bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
                   <h2 class="text-sm font-semibold text-slate-900 mb-4">Add Parking Location</h2>
@@ -2607,7 +2603,6 @@
                 </div>
               </div>
 
-              <!-- Right 8 Columns: Locations & Subscription Table -->
               <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
                 <div class="px-5 py-4 border-b border-slate-200">
                   <h2 class="text-sm font-semibold text-slate-900">Provisioned Facilities &amp; Subscriptions</h2>

@@ -1,0 +1,2702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ParkShow — Parking Reservations &amp; Facility Operations</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #F8FAFC;
+      color: #0F172A;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #F1F5F9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #CBD5E1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94A3B8;
+    }
+
+    @media print {
+      body * {
+        visibility: hidden;
+      }
+      #printable-pass, #printable-pass * {
+        visibility: visible;
+      }
+      #printable-pass {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        background: #FFFFFF;
+        border: none !important;
+        box-shadow: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+
+  <!-- Notification Stack -->
+  <div id="toast-stack" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100%-2rem)] pointer-events-none"></div>
+
+  <!-- Top Application Header -->
+  <header id="app-header" class="sticky top-0 z-30 bg-white border-b border-slate-200 hidden">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3 min-w-0">
+        <button type="button" onclick="handleBrandClick()" class="flex items-center gap-2.5 text-left focus:outline-none">
+          <span class="w-8 h-8 rounded-lg bg-blue-700 flex items-center justify-center shrink-0">
+            <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="3"></rect>
+              <path d="M9 17V7h4a3 3 0 0 1 0 6H9"></path>
+            </svg>
+          </span>
+          <span class="font-semibold text-base tracking-tight text-slate-900">ParkShow</span>
+        </button>
+        <span class="hidden sm:inline-block h-4 w-px bg-slate-200"></span>
+        <div id="header-context" class="hidden sm:flex items-center gap-2 min-w-0"></div>
+      </div>
+
+      <div id="header-actions" class="flex items-center gap-2 sm:gap-3"></div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main id="app-root" class="flex-1 w-full"></main>
+
+  <!-- Modal Backdrop -->
+  <div id="modal-backdrop" class="hidden fixed inset-0 z-40 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto" onclick="if(event.target === this) closeModal()">
+    <div id="modal-container" class="w-full max-w-lg bg-white rounded-xl border border-slate-200 shadow-xl overflow-hidden my-auto"></div>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * PARKSHOW CORE STATE, PERSISTENCE & TIME-OVERLAP SCHEDULING ENGINE
+     * ============================================================================
+     */
+    const STORAGE_KEY = 'parkshow_v3_store';
+    const SESSION_KEY = 'parkshow_v3_session';
+    const CLIENT_TAB_ID = 'tab_' + Math.random().toString(36).slice(2, 10);
+
+    const ICONS = {
+      logo: `<svg class="w-5 h-5 text-white" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M9 17V7h4a3 3 0 0 1 0 6H9"></path></svg>`,
+      bike: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="17.5" r="3.5"></circle><circle cx="18.5" cy="17.5" r="3.5"></circle><path d="M15 6a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm-3 11.5V14l-3-3 4-3 2 3h2"></path></svg>`,
+      car: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"></path><circle cx="7" cy="17" r="2"></circle><path d="M9 17h6"></path><circle cx="17" cy="17" r="2"></circle></svg>`,
+      lock: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>`,
+      clock: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>`,
+      calendar: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2" ry="2"></rect><line x1="16" x2="16" y1="2" y2="6"></line><line x1="8" x2="8" y1="2" y2="6"></line><line x1="3" x2="21" y1="10" y2="10"></line></svg>`,
+      mapPin: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path><circle cx="12" cy="10" r="3"></circle></svg>`,
+      search: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>`,
+      ticket: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"></path><path d="M13 5v2"></path><path d="M13 17v2"></path><path d="M13 11v2"></path></svg>`,
+      logout: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><polyline points="16 17 21 12 16 7"></polyline><line x1="21" x2="9" y1="12" y2="12"></line></svg>`,
+      close: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>`,
+      plus: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="M12 5v14"></path></svg>`,
+      download: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" x2="12" y1="15" y2="3"></line></svg>`,
+      printer: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect width="12" height="8" x="6" y="14"></rect></svg>`,
+      creditCard: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"></rect><line x1="2" x2="22" y1="10" y2="10"></line></svg>`,
+      banknote: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="12" x="2" y="6" rx="2"></rect><circle cx="12" cy="12" r="2"></circle><path d="M6 12h.01M18 12h.01"></path></svg>`,
+      wrench: `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`,
+      arrowLeft: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"></path><path d="M19 12H5"></path></svg>`,
+      arrowRight: `<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m12 5 7 7-7 7"></path></svg>`
+    };
+
+    function getLocalDateStr(offsetDays = 0) {
+      const d = new Date();
+      d.setDate(d.getDate() + offsetDays);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+
+    function formatDisplayDate(dateStr) {
+      const today = getLocalDateStr(0);
+      const tomorrow = getLocalDateStr(1);
+      if (dateStr === today) return 'Today';
+      if (dateStr === tomorrow) return 'Tomorrow';
+      const [y, m, d] = dateStr.split('-').map(Number);
+      const dt = new Date(y, m - 1, d);
+      return dt.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+    }
+
+    function timeToMinutes(hhmm) {
+      if (!hhmm || !hhmm.includes(':')) return 0;
+      const [h, m] = hhmm.split(':').map(Number);
+      return h * 60 + m;
+    }
+
+    function minutesToTime(mins) {
+      const clamped = Math.max(0, Math.min(23 * 60 + 59, mins));
+      const h = String(Math.floor(clamped / 60)).padStart(2, '0');
+      const m = String(clamped % 60).padStart(2, '0');
+      return `${h}:${m}`;
+    }
+
+    function intervalsOverlap(startA, endA, startB, endB) {
+      const a0 = timeToMinutes(startA);
+      const a1 = timeToMinutes(endA);
+      const b0 = timeToMinutes(startB);
+      const b1 = timeToMinutes(endB);
+      return a0 < b1 && a1 > b0;
+    }
+
+    // Application UI State
+    let ui = {
+      authView: 'otp', // 'otp' | 'platform'
+      authRole: 'driver', // 'driver' | 'operator' | 'admin'
+      otpStep: 'phone', // 'phone' | 'verify'
+      otpSending: false,
+      otpCooldownSec: 0,
+      phoneInput: '',
+      activeOtp: '',
+      staffIdInput: '',
+      staffPassInput: '',
+
+      // Public Driver Flow
+      driverView: 'locations', // 'locations' | 'booking'
+      locationSearch: '',
+      locationCategoryFilter: 'ALL', // 'ALL' | '2W' | '4W'
+      selectedLocationId: 'loc-1',
+      bookingDate: getLocalDateStr(0),
+      bookingStart: '09:00',
+      bookingEnd: '10:00',
+      vehicleFilter: '4W', // '2W' | '4W'
+      selectedBayId: null,
+      paymentMethod: 'ONLINE', // 'ONLINE' | 'CASH'
+      plateNumber: '',
+
+      // Gate Operator Flow
+      gateDate: getLocalDateStr(0),
+      gateStart: '09:00',
+      gateEnd: '10:00',
+
+      // Facility Admin Flow
+      adminTab: 'bays', // 'bays' | 'settings' | 'ledger'
+
+      // Developer Admin Flow
+      devTab: 'subscriptions' // 'subscriptions' | 'sms'
+    };
+
+    function buildInitialData() {
+      const today = getLocalDateStr(0);
+      return {
+        locations: [
+          {
+            id: 'loc-1',
+            name: 'College Road Central Parking',
+            address: 'College Road, Near Kulkarni Garden, Nashik',
+            distance: '0.8 km',
+            operatorCreds: { id: 'OP-101', pass: 'gate123' },
+            adminCreds: { id: 'ADM-101', pass: 'admin123' },
+            rates: { '2W': 2, '4W': 5 },
+            lockDurationSec: 120,
+            paymentConfig: { onlineEnabled: true, cashEnabled: true },
+            subscription: { tier: 'Enterprise', status: 'ACTIVE', monthlyBilling: 4999 }
+          },
+          {
+            id: 'loc-2',
+            name: 'City Centre Mall Deck P2',
+            address: 'Untwadi Road, Sambhaji Chowk, Nashik',
+            distance: '2.4 km',
+            operatorCreds: { id: 'OP-102', pass: 'gate123' },
+            adminCreds: { id: 'ADM-102', pass: 'admin123' },
+            rates: { '2W': 2, '4W': 5 },
+            lockDurationSec: 120,
+            paymentConfig: { onlineEnabled: true, cashEnabled: true },
+            subscription: { tier: 'Professional', status: 'ACTIVE', monthlyBilling: 2499 }
+          },
+          {
+            id: 'loc-3',
+            name: 'Nashik Road Station Plaza',
+            address: 'Station Road, East Concourse, Nashik',
+            distance: '4.1 km',
+            operatorCreds: { id: 'OP-103', pass: 'gate123' },
+            adminCreds: { id: 'ADM-103', pass: 'admin123' },
+            rates: { '2W': 2, '4W': 5 },
+            lockDurationSec: 120,
+            paymentConfig: { onlineEnabled: true, cashEnabled: true },
+            subscription: { tier: 'Starter', status: 'ACTIVE', monthlyBilling: 999 }
+          }
+        ],
+        bays: [
+          // Location 1 Bays
+          { id: 'b-101', locationId: 'loc-1', code: 'A1', type: '2W', status: 'ACTIVE' },
+          { id: 'b-102', locationId: 'loc-1', code: 'A2', type: '2W', status: 'ACTIVE' },
+          { id: 'b-103', locationId: 'loc-1', code: 'A3', type: '2W', status: 'ACTIVE' },
+          { id: 'b-104', locationId: 'loc-1', code: 'A4', type: '2W', status: 'ACTIVE' },
+          { id: 'b-105', locationId: 'loc-1', code: 'A5', type: '2W', status: 'MAINTENANCE' },
+          { id: 'b-106', locationId: 'loc-1', code: 'A6', type: '2W', status: 'ACTIVE' },
+          { id: 'b-107', locationId: 'loc-1', code: 'B1', type: '4W', status: 'ACTIVE' },
+          { id: 'b-108', locationId: 'loc-1', code: 'B2', type: '4W', status: 'ACTIVE' },
+          { id: 'b-109', locationId: 'loc-1', code: 'B3', type: '4W', status: 'ACTIVE' },
+          { id: 'b-110', locationId: 'loc-1', code: 'B4', type: '4W', status: 'ACTIVE' },
+          { id: 'b-111', locationId: 'loc-1', code: 'B5', type: '4W', status: 'ACTIVE' },
+          { id: 'b-112', locationId: 'loc-1', code: 'B6', type: '4W', status: 'ACTIVE' },
+
+          // Location 2 Bays
+          { id: 'b-201', locationId: 'loc-2', code: 'M1', type: '2W', status: 'ACTIVE' },
+          { id: 'b-202', locationId: 'loc-2', code: 'M2', type: '2W', status: 'ACTIVE' },
+          { id: 'b-203', locationId: 'loc-2', code: 'M3', type: '2W', status: 'ACTIVE' },
+          { id: 'b-204', locationId: 'loc-2', code: 'M4', type: '2W', status: 'ACTIVE' },
+          { id: 'b-205', locationId: 'loc-2', code: 'C1', type: '4W', status: 'ACTIVE' },
+          { id: 'b-206', locationId: 'loc-2', code: 'C2', type: '4W', status: 'ACTIVE' },
+          { id: 'b-207', locationId: 'loc-2', code: 'C3', type: '4W', status: 'ACTIVE' },
+          { id: 'b-208', locationId: 'loc-2', code: 'C4', type: '4W', status: 'ACTIVE' },
+
+          // Location 3 Bays
+          { id: 'b-301', locationId: 'loc-3', code: 'S1', type: '2W', status: 'ACTIVE' },
+          { id: 'b-302', locationId: 'loc-3', code: 'S2', type: '2W', status: 'ACTIVE' },
+          { id: 'b-303', locationId: 'loc-3', code: 'S3', type: '2W', status: 'ACTIVE' },
+          { id: 'b-304', locationId: 'loc-3', code: 'P1', type: '4W', status: 'ACTIVE' },
+          { id: 'b-305', locationId: 'loc-3', code: 'P2', type: '4W', status: 'ACTIVE' },
+          { id: 'b-306', locationId: 'loc-3', code: 'P3', type: '4W', status: 'ACTIVE' }
+        ],
+        locks: [],
+        bookings: [
+          {
+            id: 'PS-8401',
+            locationId: 'loc-1',
+            bayId: 'b-108',
+            bayCode: 'B2',
+            vehicleType: '4W',
+            plateNumber: 'MH 15 GT 4412',
+            customerPhone: '9823011223',
+            date: today,
+            startTime: '09:00',
+            endTime: '10:00',
+            durationMinutes: 60,
+            ratePerMin: 5,
+            totalAmount: 300,
+            paymentMethod: 'ONLINE',
+            paymentStatus: 'PAID',
+            source: 'ONLINE',
+            status: 'ACTIVE',
+            createdAt: Date.now() - 1800000
+          },
+          {
+            id: 'PS-8402',
+            locationId: 'loc-1',
+            bayId: 'b-102',
+            bayCode: 'A2',
+            vehicleType: '2W',
+            plateNumber: 'MH 15 DQ 9011',
+            customerPhone: '9764022199',
+            date: today,
+            startTime: '09:00',
+            endTime: '10:30',
+            durationMinutes: 90,
+            ratePerMin: 2,
+            totalAmount: 180,
+            paymentMethod: 'CASH',
+            paymentStatus: 'PENDING_CASH',
+            source: 'ONLINE',
+            status: 'ACTIVE',
+            createdAt: Date.now() - 600000
+          }
+        ],
+        smsGateway: {
+          enabled: true,
+          mode: (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? 'express' : 'direct',
+          endpointUrl: 'http://192.168.213.230:8082',
+          authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
+          simSlot: 0,
+          expressUrl: (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) ? window.location.origin : 'http://localhost:3000'
+        }
+      };
+    }
+
+    function getStore() {
+      const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+          const initial = buildInitialData();
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+          return initial;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed.locks)) parsed.locks = [];
+        if (!parsed.smsGateway || parsed.smsGateway.authToken === 'YOUR_TRACCAR_TOKEN') {
+          parsed.smsGateway = {
+            enabled: true,
+            mode: isLocalhost ? 'express' : 'direct',
+            endpointUrl: 'http://192.168.213.230:8082',
+            authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
+            simSlot: 0,
+            expressUrl: isLocalhost ? window.location.origin : 'http://localhost:3000'
+          };
+        } else if (isLocalhost && parsed.smsGateway.mode === 'direct' && !parsed.smsGateway.manualMode) {
+          parsed.smsGateway.mode = 'express';
+          parsed.smsGateway.expressUrl = window.location.origin;
+        }
+        if (Array.isArray(parsed.locations)) {
+          parsed.locations.forEach((loc, idx) => {
+            if (!loc.operatorCreds) loc.operatorCreds = { id: `OP-${101 + idx}`, pass: 'gate123' };
+            if (!loc.adminCreds) loc.adminCreds = { id: `ADM-${101 + idx}`, pass: 'admin123' };
+          });
+        }
+        return parsed;
+      } catch (err) {
+        return buildInitialData();
+      }
+    }
+
+    function saveStore(db) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+    }
+
+    function getSession() {
+      try {
+        const raw = sessionStorage.getItem(SESSION_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function setSession(sess) {
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(sess));
+    }
+
+    function clearSession() {
+      sessionStorage.removeItem(SESSION_KEY);
+    }
+
+    function logout() {
+      releaseMyLocks();
+      clearSession();
+      ui.authView = 'otp';
+      ui.otpStep = 'phone';
+      ui.activeOtp = '';
+      ui.selectedBayId = null;
+      renderApp();
+    }
+
+    /**
+     * ============================================================================
+     * TOAST NOTIFICATIONS & MODAL CONTROLLER
+     * ============================================================================
+     */
+    function notify(message, type = 'info', duration = 4500) {
+      const stack = document.getElementById('toast-stack');
+      if (!stack) return;
+      const el = document.createElement('div');
+      const styles = {
+        success: 'bg-white border-emerald-200 text-slate-900 shadow-lg',
+        error: 'bg-white border-rose-200 text-slate-900 shadow-lg',
+        info: 'bg-white border-blue-200 text-slate-900 shadow-lg',
+        neutral: 'bg-slate-900 border-slate-800 text-white shadow-lg'
+      };
+      const dotColors = {
+        success: 'bg-emerald-500',
+        error: 'bg-rose-500',
+        info: 'bg-blue-600',
+        neutral: 'bg-amber-400'
+      };
+
+      el.className = `pointer-events-auto flex items-start gap-3 px-4 py-3 rounded-xl border text-xs leading-relaxed transition-all duration-200 ${styles[type] || styles.info}`;
+      el.innerHTML = `
+        <span class="w-2 h-2 rounded-full mt-1.5 shrink-0 ${dotColors[type] || dotColors.info}"></span>
+        <div class="flex-1">${message}</div>
+        <button type="button" onclick="this.parentElement.remove()" class="text-slate-400 hover:text-slate-600 shrink-0">${ICONS.close}</button>
+      `;
+      stack.appendChild(el);
+      if (duration > 0) {
+        setTimeout(() => {
+          if (el.parentElement) el.remove();
+        }, duration);
+      }
+    }
+
+    function openModal(html) {
+      const backdrop = document.getElementById('modal-backdrop');
+      const container = document.getElementById('modal-container');
+      container.innerHTML = html;
+      backdrop.classList.remove('hidden');
+    }
+
+    function closeModal() {
+      const backdrop = document.getElementById('modal-backdrop');
+      backdrop.classList.add('hidden');
+    }
+
+    /**
+     * ============================================================================
+     * 2-MINUTE REAL-TIME CROSS-TAB BAY LOCKING ENGINE
+     * ============================================================================
+     */
+    function purgeExpiredLocks(db) {
+      const now = Date.now();
+      const before = db.locks.length;
+      db.locks = db.locks.filter(l => l.expiresAt > now);
+      if (db.locks.length !== before) {
+        saveStore(db);
+        if (ui.selectedBayId && !db.locks.some(l => l.bayId === ui.selectedBayId && l.holderTab === CLIENT_TAB_ID)) {
+          ui.selectedBayId = null;
+        }
+      }
+    }
+
+    function getActiveLockForBay(db, bayId, date, startTime, endTime) {
+      const now = Date.now();
+      return db.locks.find(l =>
+        l.bayId === bayId &&
+        l.date === date &&
+        l.expiresAt > now &&
+        intervalsOverlap(l.startTime, l.endTime, startTime, endTime)
+      ) || null;
+    }
+
+    function isBayBooked(db, bayId, date, startTime, endTime) {
+      return db.bookings.some(b =>
+        b.bayId === bayId &&
+        b.date === date &&
+        b.status === 'ACTIVE' &&
+        intervalsOverlap(b.startTime, b.endTime, startTime, endTime)
+      );
+    }
+
+    function releaseMyLocks() {
+      const db = getStore();
+      const before = db.locks.length;
+      db.locks = db.locks.filter(l => l.holderTab !== CLIENT_TAB_ID);
+      if (db.locks.length !== before) {
+        saveStore(db);
+      }
+      ui.selectedBayId = null;
+    }
+
+    function selectBayForBooking(bayId) {
+      const db = getStore();
+      purgeExpiredLocks(db);
+
+      const bay = db.bays.find(b => b.id === bayId);
+      if (!bay || bay.status !== 'ACTIVE') return;
+
+      const loc = db.locations.find(l => l.id === bay.locationId);
+      if (!loc) return;
+
+      if (timeToMinutes(ui.bookingEnd) <= timeToMinutes(ui.bookingStart)) {
+        notify('End time must be later than start time.', 'error');
+        return;
+      }
+
+      // Clicking the already-selected bay releases the hold
+      if (ui.selectedBayId === bayId) {
+        releaseMyLocks();
+        renderApp();
+        return;
+      }
+
+      if (isBayBooked(db, bayId, ui.bookingDate, ui.bookingStart, ui.bookingEnd)) {
+        notify(`Bay ${bay.code} is already reserved for this time window.`, 'error');
+        renderApp();
+        return;
+      }
+
+      const existingLock = getActiveLockForBay(db, bayId, ui.bookingDate, ui.bookingStart, ui.bookingEnd);
+      if (existingLock && existingLock.holderTab !== CLIENT_TAB_ID) {
+        notify(`Bay ${bay.code} is temporarily held by another user.`, 'error');
+        renderApp();
+        return;
+      }
+
+      // Remove any prior hold from this tab and create new 2-minute hold
+      db.locks = db.locks.filter(l => l.holderTab !== CLIENT_TAB_ID);
+      const lockSec = Number(loc.lockDurationSec || 120);
+      db.locks.push({
+        bayId,
+        locationId: loc.id,
+        date: ui.bookingDate,
+        startTime: ui.bookingStart,
+        endTime: ui.bookingEnd,
+        holderTab: CLIENT_TAB_ID,
+        expiresAt: Date.now() + lockSec * 1000
+      });
+
+      ui.selectedBayId = bayId;
+      saveStore(db);
+      renderApp();
+    }
+
+    // Live 1-second timer for active 2-minute bay lock countdowns
+    setInterval(() => {
+      const sess = getSession();
+      if (!sess || sess.role !== 'driver' || ui.driverView !== 'booking') return;
+
+      const db = getStore();
+      const now = Date.now();
+      const myLock = db.locks.find(l => l.holderTab === CLIENT_TAB_ID);
+
+      if (myLock && myLock.expiresAt <= now) {
+        purgeExpiredLocks(db);
+        notify('Your 2-minute bay reservation hold expired.', 'neutral');
+        renderApp();
+        return;
+      }
+
+      const timerEl = document.getElementById('lock-countdown-label');
+      if (timerEl && myLock) {
+        const rem = Math.max(0, Math.ceil((myLock.expiresAt - now) / 1000));
+        const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+        const ss = String(rem % 60).padStart(2, '0');
+        timerEl.textContent = `${mm}:${ss}`;
+      }
+    }, 1000);
+
+    // Multi-tab real-time synchronization
+    window.addEventListener('storage', (event) => {
+      if (event.key === STORAGE_KEY) {
+        const db = getStore();
+        if (ui.selectedBayId && !db.locks.some(l => l.bayId === ui.selectedBayId && l.holderTab === CLIENT_TAB_ID)) {
+          ui.selectedBayId = null;
+        }
+        renderApp();
+      }
+    });
+
+    /**
+     * ============================================================================
+     * TRACCAR HOTSPOT & EXPRESS OTP SERVICE
+     * ============================================================================
+     */
+    const otpStore = new Map();
+    let otpCooldownTimer = null;
+
+    function formatIndianNumber(phone) {
+      const cleaned = String(phone).replace(/\D/g, '');
+      if (cleaned.length === 10) return `+91${cleaned}`;
+      if (cleaned.startsWith('91') && cleaned.length === 12) return `+${cleaned}`;
+      return String(phone).startsWith('+') ? String(phone) : `+${cleaned}`;
+    }
+
+    function startOtpCooldownTicker(phone) {
+      if (otpCooldownTimer) clearInterval(otpCooldownTimer);
+      otpCooldownTimer = setInterval(() => {
+        const record = otpStore.get(phone);
+        if (!record || Date.now() >= record.cooldownUntil) {
+          ui.otpCooldownSec = 0;
+          clearInterval(otpCooldownTimer);
+          otpCooldownTimer = null;
+          if (!getSession() && ui.authView === 'otp' && ui.otpStep === 'verify') {
+            renderApp();
+          }
+          return;
+        }
+        ui.otpCooldownSec = Math.ceil((record.cooldownUntil - Date.now()) / 1000);
+        const btn = document.getElementById('resend-otp-btn');
+        if (btn) {
+          btn.textContent = `Resend in ${ui.otpCooldownSec}s`;
+          btn.disabled = true;
+        }
+      }, 1000);
+    }
+
+    async function sendOtpTraccar(phoneNumber, skipCooldown = false) {
+      const phone = formatIndianNumber(phoneNumber);
+      const db = getStore();
+      const gateway = db.smsGateway || {
+        enabled: true,
+        mode: 'direct',
+        endpointUrl: 'http://192.168.213.230:8082',
+        authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
+        simSlot: 0,
+        expressUrl: 'http://localhost:3000'
+      };
+
+      // 60-second cooldown to protect SIM's 100 SMS/day limit
+      const existing = otpStore.get(phone);
+      if (!skipCooldown && existing && Date.now() < existing.cooldownUntil) {
+        const waitSec = Math.ceil((existing.cooldownUntil - Date.now()) / 1000);
+        return {
+          cooldown: true,
+          otp: existing.otp,
+          deliveredViaSms: false,
+          reason: `Please wait ${waitSec} seconds before requesting a new OTP`
+        };
+      }
+
+      // Generate 6-digit OTP & store with 5-minute expiration + 60-second cooldown
+      const otp = Math.floor(100000 + Math.random() * 900000).toString();
+      otpStore.set(phone, {
+        otp,
+        expiresAt: Date.now() + 5 * 60 * 1000,
+        cooldownUntil: Date.now() + 60 * 1000
+      });
+
+      if (!gateway.enabled) {
+        return { otp, deliveredViaSms: false, reason: 'SMS gateway disabled in settings' };
+      }
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
+      const targetUrl = gateway.mode === 'express'
+        ? `${(gateway.expressUrl || 'http://localhost:3000').replace(/\/$/, '')}/send-otp`
+        : gateway.endpointUrl;
+
+      // Browsers block http:// LAN requests when the page is served over https:// (Mixed Content)
+      if (
+        typeof window !== 'undefined' &&
+        window.location &&
+        window.location.protocol === 'https:' &&
+        /^http:\/\/(?!localhost|127\.0\.0\.1)/i.test(targetUrl)
+      ) {
+        clearTimeout(timeoutId);
+        return {
+          otp,
+          deliveredViaSms: false,
+          reason: 'HTTPS preview cannot reach local HTTP IP directly; open locally on your hotspot to send live SMS.'
+        };
+      }
+
+      try {
+        if (gateway.mode === 'express') {
+          const response = await fetch(targetUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              phone,
+              traccarUrl: gateway.endpointUrl,
+              traccarToken: gateway.authToken,
+              simSlot: Number(gateway.simSlot ?? 0)
+            }),
+            signal: controller.signal
+          });
+          clearTimeout(timeoutId);
+          const data = await response.json().catch(() => ({}));
+          if (!response.ok) {
+            return {
+              otp,
+              deliveredViaSms: false,
+              reason: data.error || `Express OTP server returned status ${response.status}`
+            };
+          }
+          return { otp, deliveredViaSms: true, viaExpress: true };
+        }
+
+        // Direct Traccar Hotspot request (SIM Slot 1 = 0)
+        const response = await fetch(targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': gateway.authToken
+          },
+          body: JSON.stringify({
+            to: phone,
+            message: `ParkShow OTP Is ${otp}`,
+            slot: Number(gateway.simSlot ?? 0)
+          }),
+          signal: controller.signal
+        });
+
+        clearTimeout(timeoutId);
+
+        if (!response.ok) {
+          throw new Error(`Traccar returned status ${response.status}`);
+        }
+
+        return { otp, deliveredViaSms: true };
+      } catch (error) {
+        clearTimeout(timeoutId);
+        console.warn('Traccar OTP gateway fallback:', error && error.message ? error.message : 'Network unreachable');
+        const reason = gateway.mode === 'express'
+          ? `Local Express server (${targetUrl}) unreachable. Ensure "node server.js" is running.`
+          : error && error.name === 'AbortError'
+            ? 'Traccar gateway timed out. Check phone hotspot & IP.'
+            : 'Traccar gateway unreachable from this browser. Ensure phone hotspot and Traccar are ON.';
+        return {
+          otp,
+          deliveredViaSms: false,
+          reason
+        };
+      }
+    }
+
+    async function requestOtp(e) {
+      if (e) e.preventDefault();
+      if (ui.otpSending) return;
+
+      const input = document.getElementById('otp-phone-input');
+      const cleaned = (input ? input.value : ui.phoneInput).replace(/\D/g, '');
+      if (cleaned.length !== 10) {
+        notify('Phone number is required (10 digits).', 'error');
+        return;
+      }
+
+      const formattedPhone = formatIndianNumber(cleaned);
+      ui.phoneInput = cleaned;
+      ui.otpSending = true;
+      renderApp();
+
+      const result = await sendOtpTraccar(formattedPhone);
+      ui.otpSending = false;
+
+      if (result.cooldown) {
+        notify(result.reason, 'error');
+        renderApp();
+        return;
+      }
+
+      ui.activeOtp = String(result.otp);
+      ui.otpStep = 'verify';
+      ui.otpCooldownSec = 60;
+      renderApp();
+      startOtpCooldownTicker(formattedPhone);
+
+      if (result.deliveredViaSms) {
+        notify(`OTP sent successfully to <strong class="tabular-nums">${formattedPhone}</strong>.`, 'success', 6000);
+      } else {
+        notify(
+          `${result.reason} Fallback OTP: <strong class="tabular-nums tracking-wider">${result.otp}</strong> <button type="button" onclick="const el=document.getElementById('otp-code-input'); if(el){el.value='${result.otp}'; el.focus();}" class="ml-1.5 underline font-semibold text-amber-300 hover:text-white">Fill OTP</button>`,
+          'neutral',
+          12000
+        );
+      }
+    }
+
+    async function verifyOtpSubmit(e) {
+      if (e) e.preventDefault();
+      const codeInput = document.getElementById('otp-code-input');
+      const enteredCode = (codeInput ? codeInput.value : '').trim();
+      const formattedPhone = formatIndianNumber(ui.phoneInput);
+
+      if (!formattedPhone || !enteredCode) {
+        notify('Phone number and OTP code are required.', 'error');
+        return;
+      }
+
+      const db = getStore();
+      const gateway = db.smsGateway || {};
+
+      // If Express OTP server mode is active, verify against /verify-otp
+      if (gateway.mode === 'express') {
+        try {
+          const expressBase = (gateway.expressUrl || 'http://localhost:3000').replace(/\/$/, '');
+          const res = await fetch(`${expressBase}/verify-otp`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone: formattedPhone, code: enteredCode })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            notify(data.error || 'Incorrect OTP', 'error');
+            return;
+          }
+        } catch (err) {
+          notify('Unable to reach OTP verification server at ' + (gateway.expressUrl || 'http://localhost:3000'), 'error');
+          return;
+        }
+      } else {
+        const record = otpStore.get(formattedPhone);
+        if (!record) {
+          notify('No OTP found for this number. Please request a new one.', 'error');
+          return;
+        }
+        if (Date.now() > record.expiresAt) {
+          otpStore.delete(formattedPhone);
+          notify('OTP expired. Please request a new one.', 'error');
+          return;
+        }
+        if (record.otp !== enteredCode) {
+          notify('Incorrect OTP', 'error');
+          return;
+        }
+        // Clear OTP once verified so it cannot be reused
+        otpStore.delete(formattedPhone);
+      }
+
+      if (otpCooldownTimer) {
+        clearInterval(otpCooldownTimer);
+        otpCooldownTimer = null;
+      }
+      ui.otpCooldownSec = 0;
+      ui.activeOtp = '';
+      ui.otpStep = 'phone';
+      setSession({
+        role: 'driver',
+        phone: ui.phoneInput,
+        label: `+91 ${ui.phoneInput}`
+      });
+      notify('OTP verified successfully!', 'success');
+      renderApp();
+    }
+
+    /**
+     * ============================================================================
+     * ROLE SWITCHING & ID/PASSWORD AUTHENTICATION (OPERATOR, ADMIN, DEVELOPER)
+     * ============================================================================
+     */
+    function switchAuthRole(role) {
+      ui.authRole = role;
+      ui.otpStep = 'phone';
+      ui.staffIdInput = '';
+      ui.staffPassInput = '';
+      renderApp();
+    }
+
+    function openPlatformLogin() {
+      ui.authView = 'platform';
+      renderApp();
+    }
+
+    function backToOtpLogin() {
+      ui.authView = 'otp';
+      ui.authRole = 'driver';
+      ui.otpStep = 'phone';
+      renderApp();
+    }
+
+    function handleStaffLogin(e) {
+      e.preventDefault();
+      const idVal = document.getElementById('staff-id-input').value.trim().toUpperCase();
+      const passVal = document.getElementById('staff-pass-input').value;
+
+      if (!idVal || !passVal) {
+        notify('Please enter both ID and password.', 'error');
+        return;
+      }
+
+      const db = getStore();
+      if (ui.authRole === 'operator') {
+        const loc = db.locations.find(l => l.operatorCreds && l.operatorCreds.id.toUpperCase() === idVal && l.operatorCreds.pass === passVal);
+        if (!loc) {
+          notify('Invalid Gate Operator ID or Password.', 'error');
+          return;
+        }
+        if (loc.subscription.status !== 'ACTIVE') {
+          notify('This facility subscription is currently suspended.', 'error');
+          return;
+        }
+        setSession({
+          role: 'operator',
+          locationId: loc.id,
+          staffId: loc.operatorCreds.id,
+          label: `${loc.operatorCreds.id} · ${loc.name}`
+        });
+        notify(`Signed in to Gate Terminal (${loc.name}).`, 'success');
+        renderApp();
+      } else if (ui.authRole === 'admin') {
+        const loc = db.locations.find(l => l.adminCreds && l.adminCreds.id.toUpperCase() === idVal && l.adminCreds.pass === passVal);
+        if (!loc) {
+          notify('Invalid Facility Admin ID or Password.', 'error');
+          return;
+        }
+        setSession({
+          role: 'admin',
+          locationId: loc.id,
+          staffId: loc.adminCreds.id,
+          label: `${loc.adminCreds.id} · ${loc.name}`
+        });
+        notify(`Signed in to Facility Admin (${loc.name}).`, 'success');
+        renderApp();
+      }
+    }
+
+    function handleDeveloperLogin(e) {
+      e.preventDefault();
+      const user = document.getElementById('dev-username-input').value.trim();
+      const pass = document.getElementById('dev-password-input').value;
+
+      if (user === 'devadmin' && pass === 'dev123') {
+        setSession({
+          role: 'developer',
+          label: 'Platform Administrator'
+        });
+        notify('Signed in to Platform Administration.', 'success');
+        renderApp();
+      } else {
+        notify('Invalid Developer Admin credentials.', 'error');
+      }
+    }
+
+    /**
+     * ============================================================================
+     * PUBLIC USER (DRIVER) BOOKING & DIGITAL PASS ACTIONS
+     * ============================================================================
+     */
+    function openLocationBooking(locationId) {
+      releaseMyLocks();
+      ui.selectedLocationId = locationId;
+      ui.driverView = 'booking';
+      renderApp();
+    }
+
+    function backToLocations() {
+      releaseMyLocks();
+      ui.driverView = 'locations';
+      renderApp();
+    }
+
+    function setBookingDate(dateStr) {
+      if (!dateStr) return;
+      releaseMyLocks();
+      ui.bookingDate = dateStr;
+      renderApp();
+    }
+
+    function setTimePreset(start, end) {
+      releaseMyLocks();
+      ui.bookingStart = start;
+      ui.bookingEnd = end;
+      renderApp();
+    }
+
+    function updateCustomTime() {
+      const s = document.getElementById('custom-start-time')?.value;
+      const e = document.getElementById('custom-end-time')?.value;
+      if (s && e) {
+        releaseMyLocks();
+        ui.bookingStart = s;
+        ui.bookingEnd = e;
+        renderApp();
+      }
+    }
+
+    function setVehicleFilter(type) {
+      releaseMyLocks();
+      ui.vehicleFilter = type;
+      renderApp();
+    }
+
+    function setPaymentMethod(method) {
+      ui.paymentMethod = method;
+      renderApp();
+    }
+
+    function confirmDriverBooking(e) {
+      e.preventDefault();
+      const sess = getSession();
+      if (!sess || sess.role !== 'driver') return;
+
+      const db = getStore();
+      purgeExpiredLocks(db);
+
+      const loc = db.locations.find(l => l.id === ui.selectedLocationId);
+      const bay = db.bays.find(b => b.id === ui.selectedBayId);
+      if (!loc || !bay) {
+        notify('Please select an available parking bay first.', 'error');
+        return;
+      }
+
+      const startMins = timeToMinutes(ui.bookingStart);
+      const endMins = timeToMinutes(ui.bookingEnd);
+      if (endMins <= startMins) {
+        notify('End time must be after start time.', 'error');
+        return;
+      }
+
+      const myLock = db.locks.find(l => l.bayId === bay.id && l.holderTab === CLIENT_TAB_ID && l.expiresAt > Date.now());
+      if (!myLock) {
+        notify('Your bay hold expired. Please select the bay again.', 'error');
+        ui.selectedBayId = null;
+        renderApp();
+        return;
+      }
+
+      if (isBayBooked(db, bay.id, ui.bookingDate, ui.bookingStart, ui.bookingEnd)) {
+        notify('This bay was just booked by another driver.', 'error');
+        releaseMyLocks();
+        renderApp();
+        return;
+      }
+
+      const plateRaw = document.getElementById('driver-plate-input')?.value.trim().toUpperCase() || '';
+      if (!plateRaw || plateRaw.length < 4) {
+        notify('Enter a valid vehicle registration number.', 'error');
+        return;
+      }
+
+      const durationMinutes = endMins - startMins;
+      const ratePerMin = Number(loc.rates[bay.type] || 5);
+      const totalAmount = durationMinutes * ratePerMin;
+      const bookingId = 'PS-' + Math.floor(1000 + Math.random() * 9000);
+
+      const newBooking = {
+        id: bookingId,
+        locationId: loc.id,
+        bayId: bay.id,
+        bayCode: bay.code,
+        vehicleType: bay.type,
+        plateNumber: plateRaw,
+        customerPhone: sess.phone,
+        date: ui.bookingDate,
+        startTime: ui.bookingStart,
+        endTime: ui.bookingEnd,
+        durationMinutes,
+        ratePerMin,
+        totalAmount,
+        paymentMethod: ui.paymentMethod,
+        paymentStatus: ui.paymentMethod === 'ONLINE' ? 'PAID' : 'PENDING_CASH',
+        source: 'ONLINE',
+        status: 'ACTIVE',
+        createdAt: Date.now()
+      };
+
+      db.bookings.unshift(newBooking);
+      db.locks = db.locks.filter(l => l.holderTab !== CLIENT_TAB_ID);
+      ui.selectedBayId = null;
+      ui.plateNumber = '';
+      saveStore(db);
+
+      notify(`Booking ${bookingId} confirmed for Bay ${bay.code}.`, 'success');
+      renderApp();
+      openDigitalPassModal(bookingId);
+    }
+
+    function cancelDriverBooking(bookingId) {
+      const db = getStore();
+      const b = db.bookings.find(item => item.id === bookingId);
+      if (!b) return;
+      b.status = 'CANCELLED';
+      saveStore(db);
+      notify(`Reservation ${bookingId} cancelled.`, 'info');
+      openMyBookingsModal();
+      renderApp();
+    }
+
+    function openDigitalPassModal(bookingId) {
+      const db = getStore();
+      const b = db.bookings.find(item => item.id === bookingId);
+      if (!b) return;
+      const loc = db.locations.find(l => l.id === b.locationId);
+
+      // Deterministic clean SVG QR matrix based on booking ID
+      const seed = bookingId.split('').reduce((acc, c) => acc + c.charCodeAt(0), 0);
+      let cells = '';
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          const isFinder = (r < 3 && c < 3) || (r < 3 && c > 5) || (r > 5 && c < 3);
+          const filled = isFinder || ((seed + r * 7 + c * 13) % 3 === 0);
+          if (filled) {
+            cells += `<rect x="${c * 10 + 5}" y="${r * 10 + 5}" width="8" height="8" rx="1.5" fill="#0F172A" />`;
+          }
+        }
+      }
+
+      openModal(`
+        <div id="printable-pass" class="p-6">
+          <div class="flex items-center justify-between pb-4 border-b border-slate-200">
+            <div class="flex items-center gap-2.5">
+              <span class="w-7 h-7 rounded-md bg-blue-700 flex items-center justify-center text-white font-bold text-xs">P</span>
+              <div>
+                <h3 class="text-sm font-semibold text-slate-900">Digital Parking Pass</h3>
+                <p class="text-[11px] text-slate-500 tabular-nums">Ref: ${b.id}</p>
+              </div>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100">${ICONS.close}</button>
+          </div>
+
+          <div class="py-5 flex flex-col sm:flex-row items-center gap-5 border-b border-dashed border-slate-300">
+            <div class="p-2.5 rounded-xl border border-slate-200 bg-slate-50 shrink-0">
+              <svg class="w-24 h-24" viewBox="0 0 100 100">${cells}</svg>
+            </div>
+            <div class="flex-1 text-center sm:text-left space-y-1">
+              <span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold ${b.paymentStatus === 'PAID' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}">
+                ${b.paymentStatus === 'PAID' ? 'PAID ONLINE' : 'PAY CASH AT GATE'}
+              </span>
+              <h4 class="text-base font-bold text-slate-900 pt-1">${loc ? loc.name : 'Parking Facility'}</h4>
+              <p class="text-xs text-slate-500">${loc ? loc.address : ''}</p>
+              <p class="text-xs font-semibold text-blue-700 tabular-nums pt-1">Bay ${b.bayCode} · ${b.vehicleType === '2W' ? '2-Wheeler' : '4-Wheeler'} (${b.plateNumber})</p>
+            </div>
+          </div>
+
+          <div class="py-4 grid grid-cols-2 gap-3 text-xs tabular-nums">
+            <div class="bg-slate-50 rounded-lg p-3 border border-slate-100">
+              <span class="text-slate-500 block text-[11px]">Date &amp; Time Slot</span>
+              <strong class="text-slate-900 font-semibold mt-0.5 block">${formatDisplayDate(b.date)} · ${b.startTime} – ${b.endTime}</strong>
+            </div>
+            <div class="bg-slate-50 rounded-lg p-3 border border-slate-100">
+              <span class="text-slate-500 block text-[11px]">Duration &amp; Total (${b.durationMinutes} min)</span>
+              <strong class="text-slate-900 font-semibold mt-0.5 block">₹${b.totalAmount} (₹${b.ratePerMin}/min)</strong>
+            </div>
+          </div>
+
+          <div class="pt-2 flex items-center justify-end gap-2">
+            <button type="button" onclick="window.print()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              ${ICONS.printer} Print Pass
+            </button>
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
+              Done
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function openMyBookingsModal() {
+      const sess = getSession();
+      if (!sess || sess.role !== 'driver') return;
+      const db = getStore();
+      const myList = db.bookings.filter(b => b.customerPhone === sess.phone);
+
+      openModal(`
+        <div class="p-6">
+          <div class="flex items-center justify-between pb-4 border-b border-slate-200">
+            <div>
+              <h3 class="text-sm font-semibold text-slate-900">My Parking Reservations</h3>
+              <p class="text-xs text-slate-500 tabular-nums">+91 ${sess.phone}</p>
+            </div>
+            <button type="button" onclick="closeModal()" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100">${ICONS.close}</button>
+          </div>
+
+          <div class="py-4 max-h-[60vh] overflow-y-auto space-y-3">
+            ${myList.length === 0 ? `
+              <p class="text-xs text-slate-500 text-center py-8">No reservations found for this mobile number.</p>
+            ` : myList.map(b => {
+              const loc = db.locations.find(l => l.id === b.locationId);
+              return `
+                <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2">
+                      <span class="text-xs font-bold text-slate-900 tabular-nums">${b.id}</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-semibold ${b.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : b.status === 'COMPLETED' ? 'bg-slate-100 text-slate-700' : 'bg-rose-50 text-rose-700'}">
+                        ${b.status}
+                      </span>
+                    </div>
+                    <p class="text-xs font-medium text-slate-800">${loc ? loc.name : 'Facility'} · Bay ${b.bayCode} (${b.plateNumber})</p>
+                    <p class="text-[11px] text-slate-500 tabular-nums">${formatDisplayDate(b.date)} · ${b.startTime} – ${b.endTime} (${b.durationMinutes} min) · ₹${b.totalAmount}</p>
+                  </div>
+                  <div class="flex items-center gap-2 shrink-0">
+                    ${b.status === 'ACTIVE' ? `
+                      <button type="button" onclick="openDigitalPassModal('${b.id}')" class="px-3 py-1.5 rounded-lg bg-blue-700 text-white text-xs font-medium hover:bg-blue-800">Pass</button>
+                      <button type="button" onclick="cancelDriverBooking('${b.id}')" class="px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-600 text-xs hover:bg-slate-100">Cancel</button>
+                    ` : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `);
+    }
+
+    /**
+     * ============================================================================
+     * GATE OPERATOR TERMINAL ACTIONS
+     * ============================================================================
+     */
+    function gateCheckInWalkIn(e) {
+      e.preventDefault();
+      const sess = getSession();
+      if (!sess || sess.role !== 'operator') return;
+
+      const db = getStore();
+      purgeExpiredLocks(db);
+
+      const loc = db.locations.find(l => l.id === sess.locationId);
+      const bayId = document.getElementById('gate-bay-select').value;
+      const plate = document.getElementById('gate-plate-input').value.trim().toUpperCase();
+      const phone = document.getElementById('gate-phone-input').value.replace(/\D/g, '') || 'WALK-IN';
+      const duration = Math.max(15, Number(document.getElementById('gate-duration-input').value || 60));
+
+      const bay = db.bays.find(b => b.id === bayId);
+      if (!loc || !bay) {
+        notify('Select an available parking bay.', 'error');
+        return;
+      }
+      if (!plate || plate.length < 4) {
+        notify('Enter a valid vehicle plate number.', 'error');
+        return;
+      }
+
+      const now = new Date();
+      const startMins = now.getHours() * 60 + now.getMinutes();
+      const endMins = Math.min(23 * 60 + 59, startMins + duration);
+      const startTime = minutesToTime(startMins);
+      const endTime = minutesToTime(endMins);
+      const today = getLocalDateStr(0);
+
+      if (isBayBooked(db, bay.id, today, startTime, endTime)) {
+        notify(`Bay ${bay.code} is occupied during ${startTime} – ${endTime}.`, 'error');
+        return;
+      }
+
+      const ratePerMin = Number(loc.rates[bay.type] || 5);
+      const totalAmount = duration * ratePerMin;
+      const bookingId = 'PS-' + Math.floor(1000 + Math.random() * 9000);
+
+      db.bookings.unshift({
+        id: bookingId,
+        locationId: loc.id,
+        bayId: bay.id,
+        bayCode: bay.code,
+        vehicleType: bay.type,
+        plateNumber: plate,
+        customerPhone: phone,
+        date: today,
+        startTime,
+        endTime,
+        durationMinutes: duration,
+        ratePerMin,
+        totalAmount,
+        paymentMethod: 'CASH',
+        paymentStatus: 'PAID',
+        source: 'GATE_WALKIN',
+        status: 'ACTIVE',
+        createdAt: Date.now()
+      });
+
+      saveStore(db);
+      notify(`Walk-in vehicle ${plate} checked into Bay ${bay.code} (₹${totalAmount} Cash collected).`, 'success');
+      renderApp();
+    }
+
+    function gateCollectCash(bookingId) {
+      const db = getStore();
+      const b = db.bookings.find(item => item.id === bookingId);
+      if (!b) return;
+      b.paymentStatus = 'PAID';
+      saveStore(db);
+      notify(`Collected ₹${b.totalAmount} cash for ${b.id} (${b.plateNumber}).`, 'success');
+      renderApp();
+    }
+
+    function gateCheckOutBooking(bookingId) {
+      const db = getStore();
+      const b = db.bookings.find(item => item.id === bookingId);
+      if (!b) return;
+      b.status = 'COMPLETED';
+      if (b.paymentStatus !== 'PAID') b.paymentStatus = 'PAID';
+      saveStore(db);
+      notify(`Vehicle ${b.plateNumber} checked out from Bay ${b.bayCode}.`, 'info');
+      renderApp();
+    }
+
+    /**
+     * ============================================================================
+     * FACILITY ADMIN ACTIONS
+     * ============================================================================
+     */
+    function adminAddBay(e) {
+      e.preventDefault();
+      const sess = getSession();
+      if (!sess || sess.role !== 'admin') return;
+
+      const db = getStore();
+      const code = document.getElementById('admin-bay-code').value.trim().toUpperCase();
+      const type = document.getElementById('admin-bay-type').value;
+
+      if (!code) {
+        notify('Enter a bay code (e.g., B7).', 'error');
+        return;
+      }
+
+      if (db.bays.some(b => b.locationId === sess.locationId && b.code === code)) {
+        notify(`Bay ${code} already exists in this facility.`, 'error');
+        return;
+      }
+
+      db.bays.push({
+        id: 'b-' + Date.now(),
+        locationId: sess.locationId,
+        code,
+        type,
+        status: 'ACTIVE'
+      });
+      saveStore(db);
+      notify(`Added ${type} Bay ${code}.`, 'success');
+      renderApp();
+    }
+
+    function adminToggleBayStatus(bayId) {
+      const db = getStore();
+      const bay = db.bays.find(b => b.id === bayId);
+      if (!bay) return;
+      bay.status = bay.status === 'ACTIVE' ? 'MAINTENANCE' : 'ACTIVE';
+      saveStore(db);
+      notify(`Bay ${bay.code} set to ${bay.status}.`, 'info');
+      renderApp();
+    }
+
+    function adminClearLock(bayId) {
+      const db = getStore();
+      db.locks = db.locks.filter(l => l.bayId !== bayId);
+      saveStore(db);
+      notify('Active bay hold cleared.', 'info');
+      renderApp();
+    }
+
+    function adminSaveSettings(e) {
+      e.preventDefault();
+      const sess = getSession();
+      if (!sess || sess.role !== 'admin') return;
+
+      const db = getStore();
+      const loc = db.locations.find(l => l.id === sess.locationId);
+      if (!loc) return;
+
+      const r2 = Math.max(0.5, Number(document.getElementById('admin-rate-2w').value || 2));
+      const r4 = Math.max(0.5, Number(document.getElementById('admin-rate-4w').value || 5));
+      const lockSec = Math.max(30, Number(document.getElementById('admin-lock-sec').value || 120));
+      const onlineEnabled = document.getElementById('admin-pay-online').checked;
+      const cashEnabled = document.getElementById('admin-pay-cash').checked;
+
+      const opId = document.getElementById('admin-op-id').value.trim().toUpperCase();
+      const opPass = document.getElementById('admin-op-pass').value.trim();
+      const admId = document.getElementById('admin-adm-id').value.trim().toUpperCase();
+      const admPass = document.getElementById('admin-adm-pass').value.trim();
+
+      if (!onlineEnabled && !cashEnabled) {
+        notify('At least one payment method must remain enabled.', 'error');
+        return;
+      }
+
+      loc.rates = { '2W': r2, '4W': r4 };
+      loc.lockDurationSec = lockSec;
+      loc.paymentConfig = { onlineEnabled, cashEnabled };
+      if (opId && opPass) loc.operatorCreds = { id: opId, pass: opPass };
+      if (admId && admPass) loc.adminCreds = { id: admId, pass: admPass };
+
+      saveStore(db);
+      notify('Facility pricing, payment, and credential settings saved.', 'success');
+      renderApp();
+    }
+
+    function adminExportCsv() {
+      const sess = getSession();
+      if (!sess || sess.role !== 'admin') return;
+      const db = getStore();
+      const rows = db.bookings.filter(b => b.locationId === sess.locationId);
+
+      const headers = ['BookingID', 'Date', 'Start', 'End', 'Bay', 'Type', 'Plate', 'Source', 'Method', 'PaymentStatus', 'AmountINR', 'Status'];
+      const csvLines = [headers.join(',')].concat(
+        rows.map(r => [
+          r.id, r.date, r.startTime, r.endTime, r.bayCode, r.vehicleType,
+          `"${r.plateNumber}"`, r.source, r.paymentMethod, r.paymentStatus, r.totalAmount, r.status
+        ].join(','))
+      );
+
+      const blob = new Blob([csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `parkshow-ledger-${sess.locationId}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      notify('Transaction ledger CSV exported.', 'success');
+    }
+
+    /**
+     * ============================================================================
+     * DEVELOPER SUPER-ADMIN ACTIONS
+     * ============================================================================
+     */
+    function devProvisionLocation(e) {
+      e.preventDefault();
+      const db = getStore();
+      const name = document.getElementById('dev-loc-name').value.trim();
+      const address = document.getElementById('dev-loc-address').value.trim();
+      const distance = document.getElementById('dev-loc-distance').value.trim() || '1.5 km';
+      const count2w = Math.max(1, Math.min(100, Number(document.getElementById('dev-loc-2w').value || 6)));
+      const count4w = Math.max(1, Math.min(100, Number(document.getElementById('dev-loc-4w').value || 6)));
+      const r2 = Math.max(0.5, Number(document.getElementById('dev-loc-r2').value || 2));
+      const r4 = Math.max(0.5, Number(document.getElementById('dev-loc-r4').value || 5));
+      const tier = document.getElementById('dev-loc-tier').value;
+      const opId = document.getElementById('dev-loc-op-id').value.trim().toUpperCase();
+      const opPass = document.getElementById('dev-loc-op-pass').value.trim();
+      const admId = document.getElementById('dev-loc-adm-id').value.trim().toUpperCase();
+      const admPass = document.getElementById('dev-loc-adm-pass').value.trim();
+
+      const tierPricing = {
+        Trial: 0,
+        Starter: 999,
+        Professional: 2499,
+        Enterprise: 4999
+      };
+
+      const locId = 'loc-' + Date.now();
+      db.locations.push({
+        id: locId,
+        name,
+        address,
+        distance,
+        operatorCreds: { id: opId, pass: opPass },
+        adminCreds: { id: admId, pass: admPass },
+        rates: { '2W': r2, '4W': r4 },
+        lockDurationSec: 120,
+        paymentConfig: { onlineEnabled: true, cashEnabled: true },
+        subscription: {
+          tier,
+          status: 'ACTIVE',
+          monthlyBilling: tierPricing[tier] ?? 2499
+        }
+      });
+
+      for (let i = 1; i <= count2w; i++) {
+        db.bays.push({
+          id: `b-${locId}-2w-${i}`,
+          locationId: locId,
+          code: `A${i}`,
+          type: '2W',
+          status: 'ACTIVE'
+        });
+      }
+      for (let i = 1; i <= count4w; i++) {
+        db.bays.push({
+          id: `b-${locId}-4w-${i}`,
+          locationId: locId,
+          code: `B${i}`,
+          type: '4W',
+          status: 'ACTIVE'
+        });
+      }
+
+      saveStore(db);
+      notify(`Facility "${name}" created with ${count2w + count4w} bays.`, 'success');
+      renderApp();
+    }
+
+    function devUpdateSubscription(locId, field, value) {
+      const db = getStore();
+      const loc = db.locations.find(l => l.id === locId);
+      if (!loc) return;
+
+      const tierPricing = {
+        Trial: 0,
+        Starter: 999,
+        Professional: 2499,
+        Enterprise: 4999
+      };
+
+      if (field === 'tier') {
+        loc.subscription.tier = value;
+        loc.subscription.monthlyBilling = tierPricing[value] ?? 2499;
+      } else if (field === 'status') {
+        loc.subscription.status = value;
+      }
+
+      saveStore(db);
+      notify(`Subscription updated for ${loc.name}.`, 'success');
+      renderApp();
+    }
+
+    function devSaveSmsGateway(e) {
+      e.preventDefault();
+      const db = getStore();
+      const mode = document.getElementById('dev-sms-mode').value;
+      const endpointUrl = document.getElementById('dev-sms-url').value.trim();
+      const authToken = document.getElementById('dev-sms-token').value.trim();
+      const simSlot = Number(document.getElementById('dev-sms-slot').value);
+      const expressUrl = document.getElementById('dev-sms-express-url').value.trim() || 'http://localhost:3000';
+      const enabled = document.getElementById('dev-sms-enabled').checked;
+
+      if (!endpointUrl || !authToken) {
+        notify('Traccar Hotspot URL and Authorization Token are required.', 'error');
+        return;
+      }
+
+      db.smsGateway = { enabled, mode, endpointUrl, authToken, simSlot, expressUrl, manualMode: true };
+      saveStore(db);
+      notify('Traccar Hotspot OTP configuration saved.', 'success');
+      renderApp();
+    }
+
+    async function devTestSmsGateway(e) {
+      e.preventDefault();
+      const rawPhone = document.getElementById('dev-sms-test-phone').value.replace(/\D/g, '');
+      if (rawPhone.length !== 10) {
+        notify('Enter a valid 10-digit recipient mobile number for testing.', 'error');
+        return;
+      }
+      const formatted = formatIndianNumber(rawPhone);
+      notify(`Dispatching test OTP to ${formatted}...`, 'info', 3000);
+      const res = await sendOtpTraccar(formatted, true);
+      if (res.deliveredViaSms) {
+        notify(`OTP sent successfully (ParkShow OTP Is ${res.otp}).`, 'success', 7000);
+      } else {
+        notify(`${res.reason} (Generated OTP: ${res.otp})`, 'error', 8000);
+      }
+    }
+
+    /**
+     * ============================================================================
+     * RENDERERS: HEADER & AUTHENTICATION SCREENS
+     * ============================================================================
+     */
+    function handleBrandClick() {
+      const sess = getSession();
+      if (!sess) return;
+      if (sess.role === 'driver') {
+        backToLocations();
+      } else {
+        renderApp();
+      }
+    }
+
+    function renderHeader(sess, db) {
+      const header = document.getElementById('app-header');
+      const ctx = document.getElementById('header-context');
+      const actions = document.getElementById('header-actions');
+
+      if (!sess) {
+        header.classList.add('hidden');
+        return;
+      }
+
+      header.classList.remove('hidden');
+
+      const roleBadges = {
+        driver: `<span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 text-xs font-medium">Driver</span>`,
+        operator: `<span class="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium">Gate Operator</span>`,
+        admin: `<span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 border border-slate-200 text-xs font-medium">Facility Admin</span>`,
+        developer: `<span class="px-2 py-0.5 rounded-md bg-slate-900 text-white text-xs font-medium">Developer Admin</span>`
+      };
+
+      ctx.innerHTML = `
+        ${roleBadges[sess.role] || ''}
+        <span class="text-xs text-slate-500 truncate tabular-nums">${sess.label || ''}</span>
+      `;
+
+      if (sess.role === 'driver') {
+        const activeCount = db.bookings.filter(b => b.customerPhone === sess.phone && b.status === 'ACTIVE').length;
+        actions.innerHTML = `
+          <button type="button" onclick="openMyBookingsModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700">
+            ${ICONS.ticket}
+            <span>My Bookings</span>
+            <span class="px-1.5 py-0.2 rounded-full bg-blue-50 text-blue-700 font-semibold tabular-nums">${activeCount}</span>
+          </button>
+          <button type="button" onclick="logout()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-600">
+            ${ICONS.logout}
+            <span class="hidden sm:inline">Sign Out</span>
+          </button>
+        `;
+      } else {
+        actions.innerHTML = `
+          <button type="button" onclick="logout()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-600">
+            ${ICONS.logout}
+            <span>Sign Out</span>
+          </button>
+        `;
+      }
+    }
+
+    function renderOtpLogin() {
+      const isDriver = ui.authRole === 'driver';
+      const defaultHint = ui.authRole === 'operator'
+        ? 'Default Gate ID: <span class="font-mono text-slate-700">OP-101</span> · Password: <span class="font-mono text-slate-700">gate123</span>'
+        : 'Default Admin ID: <span class="font-mono text-slate-700">ADM-101</span> · Password: <span class="font-mono text-slate-700">admin123</span>';
+
+      return `
+        <div class="min-h-screen flex flex-col justify-between px-4 py-8">
+          <div class="max-w-md w-full mx-auto my-auto">
+            <!-- Brand Header -->
+            <div class="flex items-center justify-center gap-2.5 mb-6">
+              <span class="w-9 h-9 rounded-xl bg-blue-700 flex items-center justify-center shadow-sm">
+                ${ICONS.logo}
+              </span>
+              <span class="text-xl font-bold tracking-tight text-slate-900">ParkShow</span>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
+              <div class="text-center mb-6">
+                <h1 class="text-lg font-semibold text-slate-900">Sign in to ParkShow</h1>
+                <p class="text-xs text-slate-500 mt-1">
+                  ${isDriver ? 'Verify your mobile number via SMS OTP to reserve parking slots.' : 'Enter your assigned facility staff ID and password.'}
+                </p>
+              </div>
+
+              <!-- Role Selector -->
+              <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 border border-slate-200/80 mb-6">
+                ${[
+                  { id: 'driver', label: 'Public User' },
+                  { id: 'operator', label: 'Watchman' },
+                  { id: 'admin', label: 'Admin' }
+                ].map(r => `
+                  <button type="button" onclick="switchAuthRole('${r.id}')" class="py-2 px-2 rounded-lg text-xs font-medium transition ${ui.authRole === r.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                    ${r.label}
+                  </button>
+                `).join('')}
+              </div>
+
+              ${isDriver ? (
+                ui.otpStep === 'phone' ? `
+                  <form onsubmit="requestOtp(event)" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">Mobile Number</label>
+                      <div class="flex rounded-lg border border-slate-300 focus-within:border-blue-700 focus-within:ring-2 focus-within:ring-blue-700/15 overflow-hidden bg-white">
+                        <span class="px-3 py-2.5 text-sm text-slate-500 bg-slate-50 border-r border-slate-200 tabular-nums">+91</span>
+                        <input id="otp-phone-input" type="tel" maxlength="10" required value="${ui.phoneInput}" placeholder="98230 11223" class="w-full px-3 py-2.5 text-sm text-slate-900 tabular-nums focus:outline-none" />
+                      </div>
+                    </div>
+                    <button type="submit" ${ui.otpSending ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-lg ${ui.otpSending ? 'bg-blue-400 cursor-wait' : 'bg-blue-700 hover:bg-blue-800'} text-white text-sm font-medium transition">
+                      ${ui.otpSending ? 'Sending OTP via SMS...' : 'Send 6-Digit OTP'}
+                    </button>
+                  </form>
+                ` : `
+                  <form onsubmit="verifyOtpSubmit(event)" class="space-y-4">
+                    <div class="flex items-center justify-between text-xs bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
+                      <span class="text-slate-600">OTP sent to <strong class="text-slate-900 tabular-nums">+91 ${ui.phoneInput}</strong></span>
+                      <button type="button" onclick="ui.otpStep='phone'; renderApp();" class="text-blue-700 hover:underline font-medium">Change</button>
+                    </div>
+                    <div>
+                      <div class="flex items-center justify-between mb-1.5">
+                        <label class="block text-xs font-medium text-slate-700">6-Digit OTP</label>
+                        <button id="resend-otp-btn" type="button" onclick="requestOtp()" ${(ui.otpSending || ui.otpCooldownSec > 0) ? 'disabled' : ''} class="text-xs font-medium ${(ui.otpSending || ui.otpCooldownSec > 0) ? 'text-slate-400 cursor-not-allowed' : 'text-blue-700 hover:underline'} tabular-nums">
+                          ${ui.otpSending ? 'Sending...' : ui.otpCooldownSec > 0 ? `Resend in ${ui.otpCooldownSec}s` : 'Resend OTP'}
+                        </button>
+                      </div>
+                      <input id="otp-code-input" type="text" maxlength="6" required placeholder="000000" class="w-full px-3.5 py-2.5 text-center text-base font-semibold tracking-[0.45em] tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
+                    </div>
+                    <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium transition">
+                      Verify &amp; Continue
+                    </button>
+                  </form>
+                `
+              ) : `
+                <form onsubmit="handleStaffLogin(event)" class="space-y-4">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">${ui.authRole === 'operator' ? 'Watchman / Gate ID' : 'Facility Admin ID'}</label>
+                    <input id="staff-id-input" type="text" required placeholder="${ui.authRole === 'operator' ? 'OP-101' : 'ADM-101'}" class="w-full px-3.5 py-2.5 text-sm uppercase tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Password</label>
+                    <input id="staff-pass-input" type="password" required placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
+                  </div>
+                  <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">${defaultHint}</p>
+                  <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium transition">
+                    Sign In
+                  </button>
+                </form>
+              `}
+            </div>
+
+            <div class="mt-6 text-center">
+              <button type="button" onclick="openPlatformLogin()" class="text-xs text-slate-500 hover:text-slate-800 font-medium">
+                Developer Admin Sign In
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderPlatformLogin() {
+      return `
+        <div class="min-h-screen flex flex-col justify-between px-4 py-8">
+          <div class="max-w-md w-full mx-auto my-auto">
+            <div class="flex items-center justify-center gap-2.5 mb-6">
+              <span class="w-9 h-9 rounded-xl bg-slate-900 flex items-center justify-center shadow-sm">
+                ${ICONS.logo}
+              </span>
+              <span class="text-xl font-bold tracking-tight text-slate-900">ParkShow Platform</span>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
+              <div class="mb-6">
+                <h1 class="text-lg font-semibold text-slate-900">Developer Admin Login</h1>
+                <p class="text-xs text-slate-500 mt-1">Manage parking locations, SaaS subscriptions, and SMS gateway configuration.</p>
+              </div>
+
+              <form onsubmit="handleDeveloperLogin(event)" class="space-y-4">
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1.5">Developer Username</label>
+                  <input id="dev-username-input" type="text" required placeholder="devadmin" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1.5">Password</label>
+                  <input id="dev-password-input" type="password" required placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                </div>
+                <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                  Default credentials: <span class="font-mono text-slate-700">devadmin</span> / <span class="font-mono text-slate-700">dev123</span>
+                </p>
+                <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-sm font-medium transition">
+                  Access Developer Console
+                </button>
+              </form>
+            </div>
+
+            <div class="mt-6 text-center">
+              <button type="button" onclick="backToOtpLogin()" class="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 font-medium">
+                ${ICONS.arrowLeft} Back to User &amp; Facility Login
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /**
+     * ============================================================================
+     * RENDERERS: PUBLIC USER (DRIVER) DIRECTORY & SLOT BOOKING WORKSPACE
+     * ============================================================================
+     */
+    function renderDriverLocationsDirectory(db) {
+      const activeLocations = db.locations.filter(l => l.subscription.status === 'ACTIVE');
+      const query = ui.locationSearch.trim().toLowerCase();
+
+      const filtered = activeLocations.filter(loc => {
+        const matchesQuery = !query || loc.name.toLowerCase().includes(query) || loc.address.toLowerCase().includes(query);
+        if (!matchesQuery) return false;
+        if (ui.locationCategoryFilter === 'ALL') return true;
+        return db.bays.some(b => b.locationId === loc.id && b.type === ui.locationCategoryFilter && b.status === 'ACTIVE');
+      });
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-6 border-b border-slate-200">
+            <div>
+              <h1 class="text-xl font-semibold text-slate-900">Nearby Parking Locations</h1>
+              <p class="text-sm text-slate-500 mt-0.5">Select a facility to view live slot availability and reserve by date &amp; time window.</p>
+            </div>
+
+            <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+              <div class="relative">
+                <span class="absolute inset-y-0 left-3 flex items-center text-slate-400 pointer-events-none">${ICONS.search}</span>
+                <input type="text" value="${ui.locationSearch}" oninput="ui.locationSearch=this.value; renderApp();" placeholder="Search area or facility..." class="w-full sm:w-64 pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none" />
+              </div>
+
+              <div class="inline-flex rounded-lg border border-slate-200 bg-white p-1">
+                ${[
+                  { id: 'ALL', label: 'All Vehicles' },
+                  { id: '2W', label: '2-Wheeler' },
+                  { id: '4W', label: '4-Wheeler' }
+                ].map(f => `
+                  <button type="button" onclick="ui.locationCategoryFilter='${f.id}'; renderApp();" class="px-3 py-1.5 rounded-md text-xs font-medium transition ${ui.locationCategoryFilter === f.id ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'}">
+                    ${f.label}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            ${filtered.map(loc => {
+              const locBays = db.bays.filter(b => b.locationId === loc.id && b.status === 'ACTIVE');
+              const bays2w = locBays.filter(b => b.type === '2W');
+              const bays4w = locBays.filter(b => b.type === '4W');
+              const avail2w = bays2w.filter(b => !isBayBooked(db, b.id, ui.bookingDate, ui.bookingStart, ui.bookingEnd)).length;
+              const avail4w = bays4w.filter(b => !isBayBooked(db, b.id, ui.bookingDate, ui.bookingStart, ui.bookingEnd)).length;
+
+              return `
+                <div onclick="openLocationBooking('${loc.id}')" class="group cursor-pointer bg-white rounded-xl border border-slate-200 hover:border-blue-600 hover:shadow-md transition p-5 flex flex-col justify-between">
+                  <div>
+                    <div class="flex items-start justify-between gap-3">
+                      <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-100 text-slate-700 text-[11px] font-medium tabular-nums">
+                        ${ICONS.mapPin} ${loc.distance || '1.2 km'}
+                      </span>
+                      <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                        ${avail2w + avail4w} Slots Open
+                      </span>
+                    </div>
+
+                    <h2 class="text-base font-semibold text-slate-900 group-hover:text-blue-700 transition mt-3">${loc.name}</h2>
+                    <p class="text-xs text-slate-500 mt-1">${loc.address}</p>
+
+                    <div class="mt-4 pt-4 border-t border-slate-100 grid grid-cols-2 gap-3 text-xs tabular-nums">
+                      <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+                        <div class="flex items-center gap-1.5 text-slate-600 font-medium">
+                          ${ICONS.bike} <span>2-Wheeler</span>
+                        </div>
+                        <div class="mt-1 flex items-baseline justify-between">
+                          <span class="font-semibold text-slate-900">₹${loc.rates['2W']}/min</span>
+                          <span class="text-[11px] text-emerald-700">${avail2w}/${bays2w.length} free</span>
+                        </div>
+                      </div>
+
+                      <div class="p-2.5 rounded-lg bg-slate-50 border border-slate-100">
+                        <div class="flex items-center gap-1.5 text-slate-600 font-medium">
+                          ${ICONS.car} <span>4-Wheeler</span>
+                        </div>
+                        <div class="mt-1 flex items-baseline justify-between">
+                          <span class="font-semibold text-slate-900">₹${loc.rates['4W']}/min</span>
+                          <span class="text-[11px] text-emerald-700">${avail4w}/${bays4w.length} free</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="mt-4 pt-3 flex items-center justify-between text-xs font-medium text-blue-700">
+                    <span>Select Time &amp; Book Slot</span>
+                    ${ICONS.arrowRight}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDriverBookingPage(db) {
+      const loc = db.locations.find(l => l.id === ui.selectedLocationId) || db.locations[0];
+      if (!loc) return renderDriverLocationsDirectory(db);
+
+      const startMins = timeToMinutes(ui.bookingStart);
+      const endMins = timeToMinutes(ui.bookingEnd);
+      const durationMinutes = Math.max(0, endMins - startMins);
+      const ratePerMin = Number(loc.rates[ui.vehicleFilter] || 5);
+      const estimatedTotal = durationMinutes * ratePerMin;
+
+      const filteredBays = db.bays.filter(b => b.locationId === loc.id && b.type === ui.vehicleFilter);
+      const selectedBay = filteredBays.find(b => b.id === ui.selectedBayId) || null;
+      const myLock = db.locks.find(l => l.holderTab === CLIENT_TAB_ID && l.expiresAt > Date.now()) || null;
+      const remSec = myLock ? Math.max(0, Math.ceil((myLock.expiresAt - Date.now()) / 1000)) : 0;
+      const remFormatted = `${String(Math.floor(remSec / 60)).padStart(2, '0')}:${String(remSec % 60).padStart(2, '0')}`;
+
+      const presets = [
+        { label: '09:00 – 10:00', start: '09:00', end: '10:00' },
+        { label: '10:00 – 12:00', start: '10:00', end: '12:00' },
+        { label: '14:00 – 16:00', start: '14:00', end: '16:00' },
+        { label: '18:00 – 20:00', start: '18:00', end: '20:00' }
+      ];
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <!-- Back & Facility Header -->
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-5 border-b border-slate-200">
+            <div class="flex items-start gap-3">
+              <button type="button" onclick="backToLocations()" class="mt-0.5 p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700">
+                ${ICONS.arrowLeft}
+              </button>
+              <div>
+                <h1 class="text-lg font-semibold text-slate-900">${loc.name}</h1>
+                <p class="text-xs text-slate-500 mt-0.5">${loc.address} · <span class="tabular-nums">${loc.distance || '0.8 km'}</span></p>
+              </div>
+            </div>
+
+            <!-- Vehicle Type Switcher -->
+            <div class="inline-flex rounded-xl border border-slate-200 bg-white p-1 self-start sm:self-auto">
+              <button type="button" onclick="setVehicleFilter('2W')" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition tabular-nums ${ui.vehicleFilter === '2W' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'}">
+                ${ICONS.bike} <span>2-Wheeler (₹${loc.rates['2W']}/min)</span>
+              </button>
+              <button type="button" onclick="setVehicleFilter('4W')" class="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium transition tabular-nums ${ui.vehicleFilter === '4W' ? 'bg-blue-700 text-white' : 'text-slate-600 hover:text-slate-900'}">
+                ${ICONS.car} <span>4-Wheeler (₹${loc.rates['4W']}/min)</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Date & Time Window Selector Bar -->
+          <div class="mt-5 bg-white rounded-xl border border-slate-200 p-4 sm:p-5">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+              <!-- Date Selection -->
+              <div class="lg:col-span-4">
+                <label class="block text-xs font-medium text-slate-700 mb-1.5">Parking Date</label>
+                <div class="flex items-center gap-2">
+                  <button type="button" onclick="setBookingDate('${getLocalDateStr(0)}')" class="px-3 py-2 rounded-lg text-xs font-medium border transition ${ui.bookingDate === getLocalDateStr(0) ? 'bg-blue-50 border-blue-600 text-blue-700' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'}">
+                    Today
+                  </button>
+                  <button type="button" onclick="setBookingDate('${getLocalDateStr(1)}')" class="px-3 py-2 rounded-lg text-xs font-medium border transition ${ui.bookingDate === getLocalDateStr(1) ? 'bg-blue-50 border-blue-600 text-blue-700' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'}">
+                    Tomorrow
+                  </button>
+                  <input type="date" value="${ui.bookingDate}" min="${getLocalDateStr(0)}" onchange="setBookingDate(this.value)" class="flex-1 min-w-0 px-2.5 py-2 text-xs tabular-nums rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none" />
+                </div>
+              </div>
+
+              <!-- Start & End Time -->
+              <div class="lg:col-span-4 grid grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1.5">Start Time</label>
+                  <input id="custom-start-time" type="time" value="${ui.bookingStart}" onchange="updateCustomTime()" class="w-full px-3 py-2 text-xs tabular-nums rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1.5">End Time</label>
+                  <input id="custom-end-time" type="time" value="${ui.bookingEnd}" onchange="updateCustomTime()" class="w-full px-3 py-2 text-xs tabular-nums rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none" />
+                </div>
+              </div>
+
+              <!-- Quick Time Slot Presets -->
+              <div class="lg:col-span-4">
+                <label class="block text-xs font-medium text-slate-700 mb-1.5">Quick Slots (${durationMinutes} mins)</label>
+                <div class="flex flex-wrap gap-1.5">
+                  ${presets.map(p => {
+                    const active = ui.bookingStart === p.start && ui.bookingEnd === p.end;
+                    return `
+                      <button type="button" onclick="setTimePreset('${p.start}', '${p.end}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-medium tabular-nums border transition ${active ? 'bg-blue-700 border-blue-700 text-white' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'}">
+                        ${p.label}
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Two-Column Workspace: Left Bay Map (8 cols) + Right Checkout Summary (4 cols) -->
+          <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <!-- Left 8 Columns: Bay Layout -->
+            <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
+              <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+                <div>
+                  <h2 class="text-sm font-semibold text-slate-900">Select ${ui.vehicleFilter === '2W' ? '2-Wheeler' : '4-Wheeler'} Parking Bay</h2>
+                  <p class="text-xs text-slate-500 mt-0.5 tabular-nums">${formatDisplayDate(ui.bookingDate)} · ${ui.bookingStart} – ${ui.bookingEnd} (${durationMinutes} minutes)</p>
+                </div>
+
+                <!-- Legend -->
+                <div class="flex flex-wrap items-center gap-3 text-[11px] text-slate-600">
+                  <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded border border-slate-300 bg-white"></span> Available</span>
+                  <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-blue-700"></span> Selected</span>
+                  <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded border border-amber-300 bg-amber-50"></span> Locked (2m)</span>
+                  <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded border border-slate-200 bg-slate-100"></span> Booked</span>
+                </div>
+              </div>
+
+              <!-- Entry / Drive Lane Indicator -->
+              <div class="my-5 flex items-center justify-between px-4 py-2 rounded-lg bg-slate-50 border border-slate-200/80 text-[11px] font-medium text-slate-500 uppercase tracking-wider">
+                <span>Entry Gate</span>
+                <span>Main Drive Aisle</span>
+                <span>Exit Gate</span>
+              </div>
+
+              <!-- Interactive Bay Grid -->
+              <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                ${filteredBays.map(bay => {
+                  const isMaint = bay.status !== 'ACTIVE';
+                  const booked = !isMaint && isBayBooked(db, bay.id, ui.bookingDate, ui.bookingStart, ui.bookingEnd);
+                  const activeLock = !isMaint && !booked ? getActiveLockForBay(db, bay.id, ui.bookingDate, ui.bookingStart, ui.bookingEnd) : null;
+                  const isMine = activeLock && activeLock.holderTab === CLIENT_TAB_ID;
+                  const isOtherLocked = activeLock && activeLock.holderTab !== CLIENT_TAB_ID;
+
+                  if (isMaint) {
+                    return `
+                      <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed">
+                        <div class="flex items-center justify-between text-xs font-semibold text-slate-500">
+                          <span class="tabular-nums">${bay.code}</span>
+                          ${ICONS.wrench}
+                        </div>
+                        <p class="text-[11px] text-slate-400 mt-3">Maintenance</p>
+                      </div>
+                    `;
+                  }
+
+                  if (booked) {
+                    return `
+                      <div class="p-3.5 rounded-xl border border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed">
+                        <div class="flex items-center justify-between text-xs font-semibold">
+                          <span class="tabular-nums">${bay.code}</span>
+                          ${bay.type === '2W' ? ICONS.bike : ICONS.car}
+                        </div>
+                        <p class="text-[11px] font-medium mt-3">Booked</p>
+                      </div>
+                    `;
+                  }
+
+                  if (isOtherLocked) {
+                    return `
+                      <div class="p-3.5 rounded-xl border border-amber-300 bg-amber-50 text-amber-800 cursor-not-allowed">
+                        <div class="flex items-center justify-between text-xs font-semibold">
+                          <span class="tabular-nums">${bay.code}</span>
+                          ${ICONS.lock}
+                        </div>
+                        <p class="text-[11px] font-medium mt-3">Locked</p>
+                      </div>
+                    `;
+                  }
+
+                  if (isMine) {
+                    return `
+                      <button type="button" onclick="selectBayForBooking('${bay.id}')" class="text-left p-3.5 rounded-xl border-2 border-blue-700 bg-blue-700 text-white shadow-sm transition">
+                        <div class="flex items-center justify-between text-xs font-semibold">
+                          <span class="tabular-nums">${bay.code}</span>
+                          ${bay.type === '2W' ? ICONS.bike : ICONS.car}
+                        </div>
+                        <p class="text-[11px] text-blue-100 font-medium mt-3">Held by You</p>
+                      </button>
+                    `;
+                  }
+
+                  return `
+                    <button type="button" onclick="selectBayForBooking('${bay.id}')" class="text-left p-3.5 rounded-xl border border-slate-200 bg-white hover:border-blue-600 hover:bg-blue-50/30 transition">
+                      <div class="flex items-center justify-between text-xs font-semibold text-slate-900">
+                        <span class="tabular-nums">${bay.code}</span>
+                        <span class="text-slate-500">${bay.type === '2W' ? ICONS.bike : ICONS.car}</span>
+                      </div>
+                      <p class="text-[11px] text-emerald-700 font-medium mt-3">Available</p>
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- Right 4 Columns: Reservation Summary & Payment -->
+            <div class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
+              <h2 class="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-100">Reservation Summary</h2>
+
+              ${myLock && selectedBay ? `
+                <div class="mt-4 px-3.5 py-2.5 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between text-xs text-amber-900">
+                  <span class="inline-flex items-center gap-1.5 font-medium">${ICONS.lock} Bay ${selectedBay.code} held</span>
+                  <span id="lock-countdown-label" class="font-bold tabular-nums">${remFormatted}</span>
+                </div>
+              ` : `
+                <div class="mt-4 px-3.5 py-3 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-500">
+                  Click any available bay on the layout to hold it for 2 minutes while completing your booking.
+                </div>
+              `}
+
+              <form onsubmit="confirmDriverBooking(event)" class="mt-4 space-y-4">
+                <div class="space-y-2 text-xs tabular-nums">
+                  <div class="flex justify-between text-slate-600">
+                    <span>Selected Bay</span>
+                    <strong class="text-slate-900">${selectedBay ? `Bay ${selectedBay.code} (${selectedBay.type})` : 'None selected'}</strong>
+                  </div>
+                  <div class="flex justify-between text-slate-600">
+                    <span>Schedule</span>
+                    <strong class="text-slate-900">${formatDisplayDate(ui.bookingDate)}, ${ui.bookingStart} – ${ui.bookingEnd}</strong>
+                  </div>
+                  <div class="flex justify-between text-slate-600">
+                    <span>Duration &amp; Rate</span>
+                    <strong class="text-slate-900">${durationMinutes} min × ₹${ratePerMin}/min</strong>
+                  </div>
+                  <div class="pt-2 border-t border-slate-100 flex justify-between text-sm">
+                    <span class="font-semibold text-slate-900">Total Payable</span>
+                    <strong class="font-bold text-blue-700">₹${estimatedTotal}</strong>
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1.5">Vehicle Registration Number</label>
+                  <input id="driver-plate-input" type="text" required value="${ui.plateNumber}" oninput="ui.plateNumber=this.value" placeholder="MH 15 AB 1234" class="w-full px-3.5 py-2.5 text-sm uppercase tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1.5">Payment Method</label>
+                  <div class="grid grid-cols-2 gap-2">
+                    ${loc.paymentConfig.onlineEnabled ? `
+                      <button type="button" onclick="setPaymentMethod('ONLINE')" class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg border text-xs font-medium transition ${ui.paymentMethod === 'ONLINE' ? 'border-blue-700 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}">
+                        ${ICONS.creditCard} <span>Online Pay</span>
+                      </button>
+                    ` : ''}
+                    ${loc.paymentConfig.cashEnabled ? `
+                      <button type="button" onclick="setPaymentMethod('CASH')" class="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg border text-xs font-medium transition ${ui.paymentMethod === 'CASH' ? 'border-blue-700 bg-blue-50 text-blue-700' : 'border-slate-200 text-slate-700 hover:bg-slate-50'}">
+                        ${ICONS.banknote} <span>Cash on Site</span>
+                      </button>
+                    ` : ''}
+                  </div>
+                </div>
+
+                <button type="submit" ${!selectedBay || durationMinutes <= 0 ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-lg text-sm font-medium transition ${selectedBay && durationMinutes > 0 ? 'bg-blue-700 hover:bg-blue-800 text-white' : 'bg-slate-100 text-slate-400 cursor-not-allowed'}">
+                  ${ui.paymentMethod === 'ONLINE' ? `Pay ₹${estimatedTotal} &amp; Confirm` : `Reserve Slot (Pay ₹${estimatedTotal} on Site)`}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /**
+     * ============================================================================
+     * RENDERER: ON-SITE WATCHMAN / GATE OPERATOR TERMINAL
+     * ============================================================================
+     */
+    function renderGateOperatorPortal(db) {
+      const sess = getSession();
+      const loc = db.locations.find(l => l.id === sess.locationId) || db.locations[0];
+      const today = getLocalDateStr(0);
+      const nowStr = minutesToTime(new Date().getHours() * 60 + new Date().getMinutes());
+
+      const locBays = db.bays.filter(b => b.locationId === loc.id && b.status === 'ACTIVE');
+      const freeBays = locBays.filter(b => !isBayBooked(db, b.id, today, nowStr, minutesToTime(timeToMinutes(nowStr) + 60)));
+      const activeBookings = db.bookings.filter(b => b.locationId === loc.id && b.status === 'ACTIVE');
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+            <div>
+              <h1 class="text-xl font-semibold text-slate-900">Gate Operations Terminal</h1>
+              <p class="text-sm text-slate-500 mt-0.5">${loc.name} · Offline Walk-In Check-In &amp; Cash Collection</p>
+            </div>
+            <div class="flex items-center gap-4 text-xs bg-white border border-slate-200 rounded-lg px-4 py-2.5 tabular-nums">
+              <span class="text-slate-500">Available Now: <strong class="text-emerald-700">${freeBays.length}/${locBays.length}</strong></span>
+              <span class="h-3.5 w-px bg-slate-200"></span>
+              <span class="text-slate-500">Active Vehicles: <strong class="text-slate-900">${activeBookings.length}</strong></span>
+            </div>
+          </div>
+
+          <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <!-- Left 4 Columns: Walk-In Offline Booking -->
+            <div class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
+              <h2 class="text-sm font-semibold text-slate-900 mb-4">Walk-In Vehicle Check-In</h2>
+              <form onsubmit="gateCheckInWalkIn(event)" class="space-y-3.5">
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Select Free Bay</label>
+                  <select id="gate-bay-select" required class="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 bg-white">
+                    ${freeBays.length === 0 ? `<option value="">No free bays available</option>` : freeBays.map(b => `
+                      <option value="${b.id}">Bay ${b.code} — ${b.type === '2W' ? '2-Wheeler' : '4-Wheeler'} (₹${loc.rates[b.type]}/min)</option>
+                    `).join('')}
+                  </select>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-medium text-slate-700 mb-1">Vehicle Number</label>
+                  <input id="gate-plate-input" type="text" required placeholder="MH 15 XY 7890" class="w-full px-3 py-2.5 text-sm uppercase tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                </div>
+
+                <div class="grid grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Duration (mins)</label>
+                    <input id="gate-duration-input" type="number" min="15" step="15" value="60" required class="w-full px-3 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Driver Phone (Opt.)</label>
+                    <input id="gate-phone-input" type="tel" maxlength="10" placeholder="9823000000" class="w-full px-3 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                </div>
+
+                <button type="submit" ${freeBays.length === 0 ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
+                  Assign Bay &amp; Collect Cash
+                </button>
+              </form>
+            </div>
+
+            <!-- Right 8 Columns: Active Reservations & Gate Queue -->
+            <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-slate-900">Active Reservations &amp; On-Site Vehicles</h2>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th class="py-2.5 px-4">Ref / Bay</th>
+                      <th class="py-2.5 px-4">Vehicle</th>
+                      <th class="py-2.5 px-4">Slot Window</th>
+                      <th class="py-2.5 px-4">Payment</th>
+                      <th class="py-2.5 px-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 text-xs">
+                    ${activeBookings.length === 0 ? `
+                      <tr><td colspan="5" class="py-8 text-center text-slate-500">No active bookings at this facility.</td></tr>
+                    ` : activeBookings.map(b => `
+                      <tr>
+                        <td class="py-3 px-4 tabular-nums">
+                          <span class="font-semibold text-slate-900">${b.id}</span>
+                          <span class="block text-[11px] text-blue-700 font-medium">Bay ${b.bayCode} (${b.vehicleType})</span>
+                        </td>
+                        <td class="py-3 px-4 tabular-nums">
+                          <span class="font-semibold text-slate-900">${b.plateNumber}</span>
+                          <span class="block text-[11px] text-slate-500">${b.source === 'ONLINE' ? 'Online Booking' : 'Gate Walk-In'}</span>
+                        </td>
+                        <td class="py-3 px-4 tabular-nums text-slate-600">
+                          ${formatDisplayDate(b.date)}<br/>
+                          <span class="text-slate-900 font-medium">${b.startTime} – ${b.endTime}</span>
+                        </td>
+                        <td class="py-3 px-4 tabular-nums">
+                          <span class="font-semibold text-slate-900">₹${b.totalAmount}</span>
+                          <span class="block text-[10px] font-semibold ${b.paymentStatus === 'PAID' ? 'text-emerald-700' : 'text-amber-700'}">
+                            ${b.paymentStatus === 'PAID' ? 'PAID' : 'CASH DUE'}
+                          </span>
+                        </td>
+                        <td class="py-3 px-4 text-right space-x-1.5">
+                          ${b.paymentStatus !== 'PAID' ? `
+                            <button type="button" onclick="gateCollectCash('${b.id}')" class="px-2.5 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-medium">
+                              Collect Cash
+                            </button>
+                          ` : ''}
+                          <button type="button" onclick="gateCheckOutBooking('${b.id}')" class="px-2.5 py-1.5 rounded-md border border-slate-300 hover:bg-slate-50 text-slate-700 text-[11px] font-medium">
+                            Check Out
+                          </button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    /**
+     * ============================================================================
+     * RENDERER: FACILITY ADMIN PORTAL
+     * ============================================================================
+     */
+    function renderFacilityAdminPortal(db) {
+      const sess = getSession();
+      const loc = db.locations.find(l => l.id === sess.locationId) || db.locations[0];
+      const locBays = db.bays.filter(b => b.locationId === loc.id);
+      const locBookings = db.bookings.filter(b => b.locationId === loc.id);
+      const totalRevenue = locBookings.filter(b => b.paymentStatus === 'PAID').reduce((s, b) => s + b.totalAmount, 0);
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+            <div>
+              <h1 class="text-xl font-semibold text-slate-900">${loc.name} — Facility Administration</h1>
+              <p class="text-sm text-slate-500 mt-0.5">Configure parking bays, per-minute tariffs, payment methods, and staff credentials.</p>
+            </div>
+            <div class="flex items-center gap-4 text-xs bg-white border border-slate-200 rounded-lg px-4 py-2.5 tabular-nums">
+              <span class="text-slate-500">Total Bays: <strong class="text-slate-900">${locBays.length}</strong></span>
+              <span class="h-3.5 w-px bg-slate-200"></span>
+              <span class="text-slate-500">Collected Revenue: <strong class="text-emerald-700">₹${totalRevenue.toLocaleString('en-IN')}</strong></span>
+            </div>
+          </div>
+
+          <!-- Admin Sub-Navigation -->
+          <div class="mt-6 flex items-center gap-2 border-b border-slate-200">
+            ${[
+              { id: 'bays', label: 'Slot Management' },
+              { id: 'settings', label: 'Pricing, Payments & Access' },
+              { id: 'ledger', label: 'Transactions Ledger' }
+            ].map(t => `
+              <button type="button" onclick="ui.adminTab='${t.id}'; renderApp();" class="px-4 py-2.5 text-xs font-medium border-b-2 transition ${ui.adminTab === t.id ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-600 hover:text-slate-900'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </div>
+
+          ${ui.adminTab === 'bays' ? `
+            <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div class="lg:col-span-4 bg-white rounded-xl border border-slate-200 p-5">
+                <h2 class="text-sm font-semibold text-slate-900 mb-4">Add New Parking Bay</h2>
+                <form onsubmit="adminAddBay(event)" class="space-y-3.5">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Bay Code</label>
+                    <input id="admin-bay-code" type="text" required placeholder="B7" class="w-full px-3 py-2 text-sm uppercase tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Vehicle Category</label>
+                    <select id="admin-bay-type" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white">
+                      <option value="2W">2-Wheeler (₹${loc.rates['2W']}/min)</option>
+                      <option value="4W">4-Wheeler (₹${loc.rates['4W']}/min)</option>
+                    </select>
+                  </div>
+                  <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
+                    Add Bay to Layout
+                  </button>
+                </form>
+              </div>
+
+              <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5">
+                <h2 class="text-sm font-semibold text-slate-900 mb-4">Configured Facility Bays (${locBays.length})</h2>
+                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                  ${locBays.map(b => {
+                    const locked = db.locks.some(l => l.bayId === b.id && l.expiresAt > Date.now());
+                    return `
+                      <div class="p-3.5 rounded-xl border ${b.status === 'ACTIVE' ? 'border-slate-200 bg-white' : 'border-amber-200 bg-amber-50/50'} flex flex-col justify-between">
+                        <div class="flex items-center justify-between">
+                          <span class="text-xs font-bold text-slate-900 tabular-nums">${b.code}</span>
+                          <span class="text-[11px] font-medium text-slate-500">${b.type}</span>
+                        </div>
+                        <div class="mt-3 space-y-1.5">
+                          <span class="inline-block text-[10px] font-semibold px-2 py-0.5 rounded ${b.status === 'ACTIVE' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-100 text-amber-800'}">
+                            ${b.status}
+                          </span>
+                          <div class="flex items-center gap-1.5 pt-1">
+                            <button type="button" onclick="adminToggleBayStatus('${b.id}')" class="flex-1 py-1 px-2 rounded border border-slate-200 hover:bg-slate-50 text-[11px] text-slate-700">
+                              ${b.status === 'ACTIVE' ? 'Disable' : 'Enable'}
+                            </button>
+                            ${locked ? `
+                              <button type="button" onclick="adminClearLock('${b.id}')" class="py-1 px-2 rounded bg-amber-600 text-white text-[11px]">
+                                Unlock
+                              </button>
+                            ` : ''}
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            </div>
+          ` : ui.adminTab === 'settings' ? `
+            <div class="mt-6 max-w-2xl bg-white rounded-xl border border-slate-200 p-6">
+              <h2 class="text-sm font-semibold text-slate-900 mb-4">Tariffs, Payment Options &amp; Gate Credentials</h2>
+              <form onsubmit="adminSaveSettings(event)" class="space-y-4">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">2-Wheeler Rate (₹/min)</label>
+                    <input id="admin-rate-2w" type="number" step="0.5" min="0.5" value="${loc.rates['2W']}" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">4-Wheeler Rate (₹/min)</label>
+                    <input id="admin-rate-4w" type="number" step="0.5" min="0.5" value="${loc.rates['4W']}" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Slot Hold Timer (sec)</label>
+                    <input id="admin-lock-sec" type="number" min="30" max="600" value="${loc.lockDurationSec || 120}" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <label class="flex items-center justify-between p-3 rounded-lg border border-slate-200 cursor-pointer">
+                    <span class="text-xs font-medium text-slate-800">Accept Online Payment (UPI / Card)</span>
+                    <input id="admin-pay-online" type="checkbox" ${loc.paymentConfig.onlineEnabled ? 'checked' : ''} class="w-4 h-4 accent-blue-700" />
+                  </label>
+                  <label class="flex items-center justify-between p-3 rounded-lg border border-slate-200 cursor-pointer">
+                    <span class="text-xs font-medium text-slate-800">Accept Cash on Site</span>
+                    <input id="admin-pay-cash" type="checkbox" ${loc.paymentConfig.cashEnabled ? 'checked' : ''} class="w-4 h-4 accent-blue-700" />
+                  </label>
+                </div>
+
+                <div class="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Gate Operator ID</label>
+                    <input id="admin-op-id" type="text" value="${loc.operatorCreds?.id || 'OP-101'}" class="w-full px-3 py-2 text-sm uppercase tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Gate Operator Password</label>
+                    <input id="admin-op-pass" type="text" value="${loc.operatorCreds?.pass || 'gate123'}" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Facility Admin ID</label>
+                    <input id="admin-adm-id" type="text" value="${loc.adminCreds?.id || 'ADM-101'}" class="w-full px-3 py-2 text-sm uppercase tabular-nums rounded-lg border border-slate-300" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Facility Admin Password</label>
+                    <input id="admin-adm-pass" type="text" value="${loc.adminCreds?.pass || 'admin123'}" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300" />
+                  </div>
+                </div>
+
+                <button type="submit" class="px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
+                  Save Facility Settings
+                </button>
+              </form>
+            </div>
+          ` : `
+            <div class="mt-6 bg-white rounded-xl border border-slate-200 overflow-hidden">
+              <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                <h2 class="text-sm font-semibold text-slate-900">All Reservations &amp; Payments</h2>
+                <button type="button" onclick="adminExportCsv()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-medium text-slate-700">
+                  ${ICONS.download} Export CSV
+                </button>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      <th class="py-2.5 px-4">Booking ID</th>
+                      <th class="py-2.5 px-4">Date &amp; Window</th>
+                      <th class="py-2.5 px-4">Bay / Vehicle</th>
+                      <th class="py-2.5 px-4">Channel</th>
+                      <th class="py-2.5 px-4">Method</th>
+                      <th class="py-2.5 px-4 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 text-xs tabular-nums">
+                    ${locBookings.map(b => `
+                      <tr>
+                        <td class="py-3 px-4 font-semibold text-slate-900">${b.id}</td>
+                        <td class="py-3 px-4 text-slate-600">${formatDisplayDate(b.date)} · ${b.startTime}–${b.endTime}</td>
+                        <td class="py-3 px-4 text-slate-800">Bay ${b.bayCode} · ${b.plateNumber}</td>
+                        <td class="py-3 px-4 text-slate-600">${b.source}</td>
+                        <td class="py-3 px-4">
+                          <span class="px-2 py-0.5 rounded text-[10px] font-semibold ${b.paymentStatus === 'PAID' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}">
+                            ${b.paymentMethod} (${b.paymentStatus})
+                          </span>
+                        </td>
+                        <td class="py-3 px-4 text-right font-semibold text-slate-900">₹${b.totalAmount}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    /**
+     * ============================================================================
+     * RENDERER: DEVELOPER PLATFORM ADMINISTRATION PORTAL
+     * ============================================================================
+     */
+    function renderDeveloperPortal(db) {
+      const mrr = db.locations.reduce((acc, l) => acc + (l.subscription.status === 'ACTIVE' ? l.subscription.monthlyBilling : 0), 0);
+      const gateway = db.smsGateway || {
+        enabled: true,
+        mode: 'direct',
+        endpointUrl: 'http://192.168.213.230:8082',
+        authToken: '2ac788b5-cfeb-42a6-84cd-1f38e0413b01',
+        simSlot: 0,
+        expressUrl: 'http://localhost:3000'
+      };
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+            <div>
+              <h1 class="text-xl font-semibold text-slate-900">Platform Administration</h1>
+              <p class="text-sm text-slate-500 mt-0.5">Provision parking facilities, manage tenant subscriptions, and configure the Traccar SMS OTP service.</p>
+            </div>
+            <div class="flex items-center gap-4 text-xs bg-white border border-slate-200 rounded-lg px-4 py-2.5 tabular-nums">
+              <span class="text-slate-500">Facilities: <strong class="text-slate-900">${db.locations.length}</strong></span>
+              <span class="h-3.5 w-px bg-slate-200"></span>
+              <span class="text-slate-500">Monthly Billing: <strong class="text-emerald-700">₹${mrr.toLocaleString('en-IN')}</strong></span>
+            </div>
+          </div>
+
+          <!-- Platform Tabs -->
+          <div class="mt-6 flex items-center gap-2 border-b border-slate-200">
+            ${[
+              { id: 'subscriptions', label: 'Locations & Subscriptions' },
+              { id: 'sms', label: 'SMS OTP Gateway (Traccar)' }
+            ].map(t => `
+              <button type="button" onclick="ui.devTab='${t.id}'; renderApp();" class="px-4 py-2.5 text-xs font-medium border-b-2 transition ${ui.devTab === t.id ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-600 hover:text-slate-900'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </div>
+
+          ${ui.devTab === 'sms' ? `
+            <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6">
+                <h2 class="text-sm font-semibold text-slate-900">Traccar Hotspot &amp; OTP Server Configuration</h2>
+                <p class="text-xs text-slate-500 mt-1 mb-5">Configure direct Traccar Hotspot dispatch (<span class="font-mono text-slate-700">slot: ${gateway.simSlot ?? 0}</span>) or route through your Node.js Express server (<span class="font-mono text-slate-700">/send-otp</span> &amp; <span class="font-mono text-slate-700">/verify-otp</span>).</p>
+
+                <form onsubmit="devSaveSmsGateway(event)" class="space-y-4">
+                  <label class="flex items-center justify-between p-3.5 rounded-lg border border-slate-200 cursor-pointer">
+                    <div>
+                      <p class="text-xs font-semibold text-slate-900">Enable Live SMS OTP Dispatch</p>
+                      <p class="text-xs text-slate-500">Send 6-digit OTPs ("ParkShow OTP Is XXXXXX") with 60s cooldown &amp; 5m expiry</p>
+                    </div>
+                    <input id="dev-sms-enabled" type="checkbox" ${gateway.enabled ? 'checked' : ''} class="w-4 h-4 accent-blue-700" />
+                  </label>
+
+                  <div class="grid sm:grid-cols-2 gap-4">
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">Dispatch Mode</label>
+                      <select id="dev-sms-mode" class="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none">
+                        <option value="direct" ${gateway.mode !== 'express' ? 'selected' : ''}>Direct Traccar Hotspot</option>
+                        <option value="express" ${gateway.mode === 'express' ? 'selected' : ''}>Node.js Express Server (localhost:3000)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">SIM Slot</label>
+                      <select id="dev-sms-slot" class="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none">
+                        <option value="0" ${Number(gateway.simSlot ?? 0) === 0 ? 'selected' : ''}>Slot 0 (SIM 1)</option>
+                        <option value="1" ${Number(gateway.simSlot ?? 0) === 1 ? 'selected' : ''}>Slot 1 (SIM 2)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Traccar Hotspot URL</label>
+                    <input id="dev-sms-url" type="url" required value="${gateway.endpointUrl}" placeholder="http://192.168.213.230:8082" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Traccar Authorization Token</label>
+                    <input id="dev-sms-token" type="text" required value="${gateway.authToken}" placeholder="2ac788b5-cfeb-42a6-84cd-1f38e0413b01" class="w-full px-3.5 py-2.5 text-sm font-mono rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Express OTP Server URL (when Express mode is selected)</label>
+                    <input id="dev-sms-express-url" type="url" value="${gateway.expressUrl || 'http://localhost:3000'}" placeholder="http://localhost:3000" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                  </div>
+
+                  <button type="submit" class="px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
+                    Save OTP Settings
+                  </button>
+                </form>
+              </div>
+
+              <div class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-6">
+                <h2 class="text-sm font-semibold text-slate-900">Test SIM OTP Delivery</h2>
+                <p class="text-xs text-slate-500 mt-1 mb-5">Send a test OTP (<span class="font-mono text-slate-700">ParkShow OTP Is XXXXXX</span>) via <span class="font-mono text-slate-700">${gateway.mode === 'express' ? (gateway.expressUrl || 'http://localhost:3000') : gateway.endpointUrl}</span>.</p>
+
+                <form onsubmit="devTestSmsGateway(event)" class="space-y-4">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Recipient Mobile Number</label>
+                    <div class="flex rounded-lg border border-slate-300 overflow-hidden bg-white">
+                      <span class="px-3 py-2.5 text-sm text-slate-500 bg-slate-50 border-r border-slate-200 tabular-nums">+91</span>
+                      <input id="dev-sms-test-phone" type="tel" maxlength="10" required placeholder="9876543210" class="w-full px-3 py-2.5 text-sm tabular-nums focus:outline-none" />
+                    </div>
+                  </div>
+                  <button type="submit" class="w-full py-2.5 px-4 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium">
+                    Send Test SMS
+                  </button>
+                </form>
+              </div>
+            </div>
+          ` : `
+            <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <!-- Left 4 Columns: Provision New Location -->
+              <div class="lg:col-span-4">
+                <div class="bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
+                  <h2 class="text-sm font-semibold text-slate-900 mb-4">Add Parking Location</h2>
+                  <form onsubmit="devProvisionLocation(event)" class="space-y-3.5">
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1">Facility Name</label>
+                      <input id="dev-loc-name" type="text" required placeholder="Indira Nagar Metro Plaza" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                    </div>
+                    <div class="grid grid-cols-3 gap-3">
+                      <div class="col-span-2">
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Address / Area</label>
+                        <input id="dev-loc-address" type="text" required placeholder="Indira Nagar, Nashik" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Distance</label>
+                        <input id="dev-loc-distance" type="text" value="1.8 km" placeholder="1.8 km" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">2-Wheeler Bays</label>
+                        <input id="dev-loc-2w" type="number" min="1" max="100" value="8" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">4-Wheeler Bays</label>
+                        <input id="dev-loc-4w" type="number" min="1" max="100" value="6" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                      </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">2W Rate (₹/min)</label>
+                        <input id="dev-loc-r2" type="number" step="0.5" min="0.5" value="2" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">4W Rate (₹/min)</label>
+                        <input id="dev-loc-r4" type="number" step="0.5" min="0.5" value="5" class="w-full px-3 py-2 text-sm tabular-nums rounded-lg border border-slate-300" />
+                      </div>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1">Subscription Tier</label>
+                      <select id="dev-loc-tier" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white">
+                        <option value="Trial">Trial (₹0/mo)</option>
+                        <option value="Starter">Starter (₹999/mo)</option>
+                        <option value="Professional" selected>Professional (₹2,499/mo)</option>
+                        <option value="Enterprise">Enterprise (₹4,999/mo)</option>
+                      </select>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Operator ID</label>
+                        <input id="dev-loc-op-id" type="text" required value="OP-${101 + db.locations.length}" class="w-full px-3 py-2 text-sm uppercase tabular-nums rounded-lg border border-slate-300" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Operator Password</label>
+                        <input id="dev-loc-op-pass" type="text" required value="gate123" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Facility Admin ID</label>
+                        <input id="dev-loc-adm-id" type="text" required value="ADM-${101 + db.locations.length}" class="w-full px-3 py-2 text-sm uppercase tabular-nums rounded-lg border border-slate-300" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-medium text-slate-700 mb-1">Facility Admin Password</label>
+                        <input id="dev-loc-adm-pass" type="text" required value="admin123" class="w-full px-3 py-2 text-sm rounded-lg border border-slate-300" />
+                      </div>
+                    </div>
+                    <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
+                      Create Location &amp; Generate Bays
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <!-- Right 8 Columns: Locations & Subscription Table -->
+              <div class="lg:col-span-8 bg-white rounded-xl border border-slate-200 overflow-hidden">
+                <div class="px-5 py-4 border-b border-slate-200">
+                  <h2 class="text-sm font-semibold text-slate-900">Provisioned Facilities &amp; Subscriptions</h2>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse">
+                    <thead>
+                      <tr class="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        <th class="py-2.5 px-4">Facility</th>
+                        <th class="py-2.5 px-4">Capacity</th>
+                        <th class="py-2.5 px-4">Plan Tier</th>
+                        <th class="py-2.5 px-4">Monthly</th>
+                        <th class="py-2.5 px-4">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 text-xs">
+                      ${db.locations.map(loc => {
+                        const count = db.bays.filter(b => b.locationId === loc.id).length;
+                        return `
+                          <tr>
+                            <td class="py-3.5 px-4">
+                              <p class="font-semibold text-slate-900">${loc.name}</p>
+                              <p class="text-[11px] text-slate-500">${loc.address}</p>
+                              <p class="text-[11px] text-slate-400 tabular-nums mt-0.5">Gate: ${loc.operatorCreds?.id || 'OP-101'} · Admin: ${loc.adminCreds?.id || 'ADM-101'}</p>
+                            </td>
+                            <td class="py-3.5 px-4 tabular-nums text-slate-600">${count} bays</td>
+                            <td class="py-3.5 px-4">
+                              <select onchange="devUpdateSubscription('${loc.id}', 'tier', this.value)" class="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-medium text-slate-900">
+                                ${['Trial', 'Starter', 'Professional', 'Enterprise'].map(t => `<option value="${t}" ${loc.subscription.tier === t ? 'selected' : ''}>${t}</option>`).join('')}
+                              </select>
+                            </td>
+                            <td class="py-3.5 px-4 font-semibold text-slate-900 tabular-nums">₹${loc.subscription.monthlyBilling.toLocaleString('en-IN')}</td>
+                            <td class="py-3.5 px-4">
+                              <select onchange="devUpdateSubscription('${loc.id}', 'status', this.value)" class="px-2.5 py-1.5 rounded-md border text-xs font-medium ${loc.subscription.status === 'ACTIVE' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-rose-200 bg-rose-50 text-rose-800'}">
+                                <option value="ACTIVE" ${loc.subscription.status === 'ACTIVE' ? 'selected' : ''}>ACTIVE</option>
+                                <option value="SUSPENDED" ${loc.subscription.status === 'SUSPENDED' ? 'selected' : ''}>SUSPENDED</option>
+                              </select>
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    /**
+     * ============================================================================
+     * ROOT RENDER CONTROLLER
+     * ============================================================================
+     */
+    function renderApp() {
+      const db = getStore();
+      purgeExpiredLocks(db);
+      const sess = getSession();
+      const root = document.getElementById('app-root');
+
+      renderHeader(sess, db);
+
+      if (!sess) {
+        root.innerHTML = ui.authView === 'platform' ? renderPlatformLogin() : renderOtpLogin();
+        return;
+      }
+
+      if (sess.role === 'driver') {
+        root.innerHTML = ui.driverView === 'booking'
+          ? renderDriverBookingPage(db)
+          : renderDriverLocationsDirectory(db);
+      } else if (sess.role === 'operator') {
+        root.innerHTML = renderGateOperatorPortal(db);
+      } else if (sess.role === 'admin') {
+        root.innerHTML = renderFacilityAdminPortal(db);
+      } else if (sess.role === 'developer') {
+        root.innerHTML = renderDeveloperPortal(db);
+      }
+    }
+
+    window.addEventListener('beforeunload', () => {
+      releaseMyLocks();
+    });
+
+    window.addEventListener('DOMContentLoaded', () => {
+      renderApp();
+    });
+  </script>
+</body>
+</html>

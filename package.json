@@ -2,7 +2,7 @@
   "name": "parkshow",
   "version": "1.0.0",
   "private": true,
-  "description": "ParkShow parking reservations and OTP service",
+  "description": "ParkShow parking reservations",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

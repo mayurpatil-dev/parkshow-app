@@ -170,19 +170,14 @@
       return a0 < b1 && a1 > b0;
     }
 
-    function isPrivateLanUrl(url) {
-      return /^http:\/\/(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.|localhost|127\.0\.0\.1)/i.test(String(url || '').trim());
-    }
-
     // Application UI State
     let ui = {
-      authView: 'otp', // 'otp' | 'platform'
+      authView: 'login', // 'login' | 'platform'
       authRole: 'driver', // 'driver' | 'operator' | 'admin'
-      otpStep: 'phone', // 'phone' | 'verify'
-      otpSending: false,
-      otpCooldownSec: 0,
+      driverAuthMode: 'signin', // 'signin' | 'signup'
       phoneInput: '',
-      activeOtp: '',
+      driverPassInput: '',
+      driverConfirmPassInput: '',
       staffIdInput: '',
       staffPassInput: '',
 
@@ -208,13 +203,11 @@
       adminTab: 'bays', // 'bays' | 'settings' | 'ledger'
 
       // Developer Admin Flow
-      devTab: 'subscriptions' // 'subscriptions' | 'sms'
+      devTab: 'subscriptions'
     };
 
     function buildInitialData() {
       const today = getLocalDateStr(0);
-      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
-      const defaultExpressOrigin = isHttpHosted ? window.location.origin : 'http://localhost:3000';
 
       return {
         locations: [
@@ -331,20 +324,11 @@
             createdAt: Date.now() - 600000
           }
         ],
-        smsGateway: {
-          enabled: true,
-          mode: isHttpHosted ? 'express' : 'direct',
-          endpointUrl: 'http://192.168.213.230:8082',
-          authToken: '',
-          simSlot: 0,
-          expressUrl: defaultExpressOrigin
-        }
+        drivers: []
       };
     }
 
     function getStore() {
-      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
-      const defaultExpressOrigin = isHttpHosted ? window.location.origin : 'http://localhost:3000';
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) {
@@ -354,21 +338,8 @@
         }
         const parsed = JSON.parse(raw);
         if (!Array.isArray(parsed.locks)) parsed.locks = [];
-        // SMS credentials must live on the server, never in browser localStorage.
-        if (parsed.smsGateway) delete parsed.smsGateway.authToken;
-        if (!parsed.smsGateway || parsed.smsGateway.authToken === 'YOUR_TRACCAR_TOKEN') {
-          parsed.smsGateway = {
-            enabled: true,
-            mode: isHttpHosted ? 'express' : 'direct',
-            endpointUrl: 'http://192.168.213.230:8082',
-            authToken: '',
-            simSlot: 0,
-            expressUrl: defaultExpressOrigin
-          };
-        } else if (isHttpHosted && !parsed.smsGateway.manualMode) {
-          parsed.smsGateway.mode = 'express';
-          parsed.smsGateway.expressUrl = defaultExpressOrigin;
-        }
+        if (!Array.isArray(parsed.drivers)) parsed.drivers = [];
+        if (parsed.smsGateway) delete parsed.smsGateway;
         if (Array.isArray(parsed.locations)) {
           parsed.locations.forEach((loc, idx) => {
             if (!loc.operatorCreds) loc.operatorCreds = { id: `OP-${101 + idx}`, pass: 'gate123' };
@@ -405,9 +376,10 @@
     function logout() {
       releaseMyLocks();
       clearSession();
-      ui.authView = 'otp';
-      ui.otpStep = 'phone';
-      ui.activeOtp = '';
+      ui.authView = 'login';
+      ui.driverAuthMode = 'signin';
+      ui.driverPassInput = '';
+      ui.driverConfirmPassInput = '';
       ui.selectedBayId = null;
       renderApp();
     }
@@ -593,122 +565,149 @@
 
     /**
      * ============================================================================
-     * PARKSHOW OTP SERVICE (SERVER-SIDE OTP ONLY)
+     * DRIVER MOBILE NUMBER + PASSWORD AUTHENTICATION
      * ============================================================================
      */
-    let otpCooldownTimer = null;
+    function normalizeDriverPhone(value) {
+      const cleaned = String(value || '').replace(/\D/g, '');
+      if (cleaned.length === 10) return cleaned;
+      if (cleaned.length === 12 && cleaned.startsWith('91')) return cleaned.slice(2);
+      return '';
+    }
 
     function formatIndianNumber(phone) {
-      const cleaned = String(phone).replace(/\D/g, '');
-      if (cleaned.length === 10) return `+91${cleaned}`;
-      if (cleaned.startsWith('91') && cleaned.length === 12) return `+${cleaned}`;
-      return String(phone).startsWith('+') ? String(phone) : `+${cleaned}`;
+      const cleaned = normalizeDriverPhone(phone);
+      if (cleaned) return `+91${cleaned}`;
+      const raw = String(phone || '').replace(/\D/g, '');
+      return String(phone || '').startsWith('+') ? String(phone) : `+${raw}`;
     }
 
-    function startOtpCooldownTicker() {
-      if (otpCooldownTimer) clearInterval(otpCooldownTimer);
-      otpCooldownTimer = setInterval(() => {
-        ui.otpCooldownSec = Math.max(0, ui.otpCooldownSec - 1);
-        const btn = document.getElementById('resend-otp-btn');
-        if (btn) {
-          btn.textContent = ui.otpCooldownSec > 0
-            ? `Resend in ${ui.otpCooldownSec}s`
-            : 'Resend OTP';
-          btn.disabled = ui.otpCooldownSec > 0;
-        }
-        if (ui.otpCooldownSec <= 0) {
-          clearInterval(otpCooldownTimer);
-          otpCooldownTimer = null;
-        }
-      }, 1000);
-    }
-
-    async function sendOtpTraccar(phoneNumber) {
-      const response = await fetch('/send-otp', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: formatIndianNumber(phoneNumber) })
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const error = new Error(data.error || `OTP request failed (${response.status}).`);
-        error.status = response.status;
-        throw error;
+    function hashDriverPassword(password, salt) {
+      const input = `${salt}:${password}`;
+      let h1 = 0x811c9dc5;
+      let h2 = 0x9e3779b9;
+      for (let i = 0; i < input.length; i++) {
+        const ch = input.charCodeAt(i);
+        h1 ^= ch;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 ^= ch + ((i + 1) * 31);
+        h2 = Math.imul(h2, 0x85ebca6b);
       }
-      return data;
+      return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
     }
 
-    async function requestOtp(e) {
-      if (e) e.preventDefault();
-      if (ui.otpSending) return;
-
-      const input = document.getElementById('otp-phone-input');
-      const cleaned = (input ? input.value : ui.phoneInput).replace(/\D/g, '');
-      if (cleaned.length !== 10) {
-        notify('Phone number is required (10 digits).', 'error');
-        return;
+    function switchDriverAuthMode(mode) {
+      const phoneEl = document.getElementById('driver-phone-input');
+      if (phoneEl) {
+        const normalized = normalizeDriverPhone(phoneEl.value);
+        ui.phoneInput = normalized || phoneEl.value.replace(/\D/g, '').slice(0, 10);
       }
-
-      ui.phoneInput = cleaned;
-      ui.otpSending = true;
+      ui.driverAuthMode = mode === 'signup' ? 'signup' : 'signin';
+      ui.driverPassInput = '';
+      ui.driverConfirmPassInput = '';
       renderApp();
-
-      try {
-        await sendOtpTraccar(cleaned);
-        ui.otpSending = false;
-        ui.otpStep = 'verify';
-        ui.otpCooldownSec = 60;
-        renderApp();
-        startOtpCooldownTicker();
-        notify(`OTP sent via SMS to <strong class="tabular-nums">${formatIndianNumber(cleaned)}</strong>. It is valid for 5 minutes.`, 'success', 6000);
-      } catch (error) {
-        ui.otpSending = false;
-        ui.otpStep = 'phone';
-        renderApp();
-        notify(error.message || 'Unable to send OTP. Please try again.', 'error', 8000);
-      }
     }
 
-    async function verifyOtpSubmit(e) {
+    function handleDriverSignIn(e) {
       if (e) e.preventDefault();
-      const codeInput = document.getElementById('otp-code-input');
-      const enteredCode = (codeInput ? codeInput.value : '').trim();
-      const formattedPhone = formatIndianNumber(ui.phoneInput);
+      const phoneEl = document.getElementById('driver-phone-input');
+      const passEl = document.getElementById('driver-pass-input');
+      const phone = normalizeDriverPhone(phoneEl ? phoneEl.value : ui.phoneInput);
+      const password = passEl ? passEl.value : ui.driverPassInput;
 
-      if (!formattedPhone || !/^\d{6}$/.test(enteredCode)) {
-        notify('Enter the 6-digit OTP sent to your mobile number.', 'error');
+      if (!phone) {
+        notify('Enter a valid 10-digit mobile number.', 'error');
+        return;
+      }
+      if (!password) {
+        notify('Please enter your password.', 'error');
         return;
       }
 
-      try {
-        const response = await fetch('/verify-otp', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: formattedPhone, code: enteredCode })
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          notify(data.error || 'Incorrect or expired OTP.', 'error');
-          return;
-        }
-      } catch (error) {
-        notify('Unable to contact OTP server. Please try again.', 'error');
+      ui.phoneInput = phone;
+      const db = getStore();
+      const driver = db.drivers.find(d => d.phone === phone);
+
+      if (!driver) {
+        notify('No password set for this mobile number yet. Use "Create / Reset Password" to set one.', 'error', 6000);
         return;
       }
 
-      if (otpCooldownTimer) {
-        clearInterval(otpCooldownTimer);
-        otpCooldownTimer = null;
+      const expectedHash = hashDriverPassword(password, driver.salt);
+      if (driver.passwordHash !== expectedHash) {
+        notify('Invalid mobile number or password.', 'error');
+        return;
       }
-      ui.otpCooldownSec = 0;
-      ui.activeOtp = '';
-      ui.otpStep = 'phone';
+
+      ui.driverPassInput = '';
+      ui.driverConfirmPassInput = '';
       setSession({
         role: 'driver',
-        phone: ui.phoneInput,
-        label: `+91 ${ui.phoneInput}`
+        phone,
+        label: `+91 ${phone}`
       });
-      notify('OTP verified successfully!', 'success');
+      notify(`Signed in as <strong class="tabular-nums">+91 ${phone}</strong>.`, 'success');
+      renderApp();
+    }
+
+    function handleDriverSignUp(e) {
+      if (e) e.preventDefault();
+      const phoneEl = document.getElementById('driver-phone-input');
+      const passEl = document.getElementById('driver-pass-input');
+      const confirmEl = document.getElementById('driver-confirm-pass-input');
+      const phone = normalizeDriverPhone(phoneEl ? phoneEl.value : ui.phoneInput);
+      const password = passEl ? passEl.value : ui.driverPassInput;
+      const confirmPassword = confirmEl ? confirmEl.value : ui.driverConfirmPassInput;
+
+      if (!phone) {
+        notify('Enter a valid 10-digit mobile number.', 'error');
+        return;
+      }
+      if (!password || password.length < 6) {
+        notify('Password must be at least 6 characters.', 'error');
+        return;
+      }
+      if (password !== confirmPassword) {
+        notify('Passwords do not match.', 'error');
+        return;
+      }
+
+      ui.phoneInput = phone;
+      const db = getStore();
+      const now = Date.now();
+      const salt = Math.random().toString(36).slice(2, 12) + now.toString(36);
+      const passwordHash = hashDriverPassword(password, salt);
+      const existing = db.drivers.find(d => d.phone === phone);
+
+      if (existing) {
+        existing.salt = salt;
+        existing.passwordHash = passwordHash;
+        existing.updatedAt = now;
+      } else {
+        db.drivers.push({
+          phone,
+          salt,
+          passwordHash,
+          createdAt: now,
+          updatedAt: now
+        });
+      }
+
+      saveStore(db);
+      ui.driverAuthMode = 'signin';
+      ui.driverPassInput = '';
+      ui.driverConfirmPassInput = '';
+      setSession({
+        role: 'driver',
+        phone,
+        label: `+91 ${phone}`
+      });
+      notify(
+        existing
+          ? `Password updated! Signed in as <strong class="tabular-nums">+91 ${phone}</strong>.`
+          : `Account created! Signed in as <strong class="tabular-nums">+91 ${phone}</strong>.`,
+        'success'
+      );
       renderApp();
     }
 
@@ -719,7 +718,9 @@
      */
     function switchAuthRole(role) {
       ui.authRole = role;
-      ui.otpStep = 'phone';
+      ui.driverAuthMode = 'signin';
+      ui.driverPassInput = '';
+      ui.driverConfirmPassInput = '';
       ui.staffIdInput = '';
       ui.staffPassInput = '';
       renderApp();
@@ -730,10 +731,12 @@
       renderApp();
     }
 
-    function backToOtpLogin() {
-      ui.authView = 'otp';
+    function backToLogin() {
+      ui.authView = 'login';
       ui.authRole = 'driver';
-      ui.otpStep = 'phone';
+      ui.driverAuthMode = 'signin';
+      ui.driverPassInput = '';
+      ui.driverConfirmPassInput = '';
       renderApp();
     }
 
@@ -1360,26 +1363,6 @@
       renderApp();
     }
 
-    function devSaveSmsGateway(e) {
-      e.preventDefault();
-      notify('SMS gateway credentials are configured securely in Vercel Environment Variables. Browser-side credentials are not saved.', 'info', 8000);
-    }
-
-    async function devTestSmsGateway(e) {
-      e.preventDefault();
-      const rawPhone = document.getElementById('dev-sms-test-phone').value.replace(/\D/g, '');
-      if (rawPhone.length !== 10) {
-        notify('Enter a valid 10-digit recipient mobile number for testing.', 'error');
-        return;
-      }
-      try {
-        await sendOtpTraccar(rawPhone);
-        notify(`Test OTP SMS request accepted for ${formatIndianNumber(rawPhone)}.`, 'success', 7000);
-      } catch (error) {
-        notify(error.message || 'Test SMS failed.', 'error', 8000);
-      }
-    }
-
     /**
      * ============================================================================
      * RENDERERS: HEADER & AUTHENTICATION SCREENS
@@ -1442,8 +1425,9 @@
       }
     }
 
-    function renderOtpLogin() {
+    function renderAuthLogin() {
       const isDriver = ui.authRole === 'driver';
+      const isSignup = ui.driverAuthMode === 'signup';
       const defaultHint = ui.authRole === 'operator'
         ? 'Default Gate ID: <span class="font-mono text-slate-700">OP-101</span> · Password: <span class="font-mono text-slate-700">gate123</span>'
         : 'Default Admin ID: <span class="font-mono text-slate-700">ADM-101</span> · Password: <span class="font-mono text-slate-700">admin123</span>';
@@ -1463,7 +1447,11 @@
               <div class="text-center mb-6">
                 <h1 class="text-lg font-semibold text-slate-900">Sign in to ParkShow</h1>
                 <p class="text-xs text-slate-500 mt-1">
-                  ${isDriver ? 'Verify your mobile number via SMS OTP to reserve parking slots.' : 'Enter your assigned facility staff ID and password.'}
+                  ${isDriver
+                    ? (isSignup
+                        ? 'Create a password with your mobile number to reserve parking slots.'
+                        : 'Sign in with your mobile number and password to reserve parking slots.')
+                    : 'Enter your assigned facility staff ID and password.'}
                 </p>
               </div>
 
@@ -1480,41 +1468,63 @@
                 `).join('')}
               </div>
 
-              ${isDriver ? (
-                ui.otpStep === 'phone' ? `
-                  <form onsubmit="requestOtp(event)" class="space-y-4">
+              ${isDriver ? `
+                <div class="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-50 border border-slate-200/80 mb-5">
+                  <button type="button" onclick="switchDriverAuthMode('signin')" class="py-1.5 px-2 rounded-md text-xs font-medium transition ${!isSignup ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                    Sign In
+                  </button>
+                  <button type="button" onclick="switchDriverAuthMode('signup')" class="py-1.5 px-2 rounded-md text-xs font-medium transition ${isSignup ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                    Create / Reset Password
+                  </button>
+                </div>
+
+                ${!isSignup ? `
+                  <form onsubmit="handleDriverSignIn(event)" class="space-y-4">
                     <div>
                       <label class="block text-xs font-medium text-slate-700 mb-1.5">Mobile Number</label>
                       <div class="flex rounded-lg border border-slate-300 focus-within:border-blue-700 focus-within:ring-2 focus-within:ring-blue-700/15 overflow-hidden bg-white">
                         <span class="px-3 py-2.5 text-sm text-slate-500 bg-slate-50 border-r border-slate-200 tabular-nums">+91</span>
-                        <input id="otp-phone-input" type="tel" maxlength="10" required value="${ui.phoneInput}" placeholder="98230 11223" class="w-full px-3 py-2.5 text-sm text-slate-900 tabular-nums focus:outline-none" />
+                        <input id="driver-phone-input" type="tel" maxlength="10" required value="${ui.phoneInput}" oninput="ui.phoneInput=this.value" placeholder="9823011223" class="w-full px-3 py-2.5 text-sm text-slate-900 tabular-nums focus:outline-none" />
                       </div>
-                    </div>
-                    <button type="submit" ${ui.otpSending ? 'disabled' : ''} class="w-full py-2.5 px-4 rounded-lg ${ui.otpSending ? 'bg-blue-400 cursor-wait' : 'bg-blue-700 hover:bg-blue-800'} text-white text-sm font-medium transition">
-                      ${ui.otpSending ? 'Sending OTP...' : 'Send 6-Digit OTP'}
-                    </button>
-                  </form>
-                ` : `
-                  <form onsubmit="verifyOtpSubmit(event)" class="space-y-4">
-                    <div class="flex items-center justify-between text-xs bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2.5">
-                      <span class="text-slate-600">OTP sent to <strong class="text-slate-900 tabular-nums">+91 ${ui.phoneInput}</strong></span>
-                      <button type="button" onclick="ui.otpStep='phone'; renderApp();" class="text-blue-700 hover:underline font-medium">Change</button>
                     </div>
                     <div>
-                      <div class="flex items-center justify-between mb-1.5">
-                        <label class="block text-xs font-medium text-slate-700">6-Digit OTP</label>
-                        <button id="resend-otp-btn" type="button" onclick="requestOtp()" ${(ui.otpSending || ui.otpCooldownSec > 0) ? 'disabled' : ''} class="text-xs font-medium ${(ui.otpSending || ui.otpCooldownSec > 0) ? 'text-slate-400 cursor-not-allowed' : 'text-blue-700 hover:underline'} tabular-nums">
-                          ${ui.otpSending ? 'Sending...' : ui.otpCooldownSec > 0 ? `Resend in ${ui.otpCooldownSec}s` : 'Resend OTP'}
-                        </button>
-                      </div>
-                      <input id="otp-code-input" type="text" maxlength="6" required placeholder="000000" class="w-full px-3.5 py-2.5 text-center text-base font-semibold tracking-[0.45em] tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">Password</label>
+                      <input id="driver-pass-input" type="password" required value="${ui.driverPassInput}" oninput="ui.driverPassInput=this.value" placeholder="••••••••" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
                     </div>
                     <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium transition">
-                      Verify &amp; Continue
+                      Sign In
+                    </button>
+                    <p class="text-[11px] text-slate-500 text-center">
+                      New driver or forgot password?
+                      <button type="button" onclick="switchDriverAuthMode('signup')" class="text-blue-700 hover:underline font-medium">Create / Reset Password</button>
+                    </p>
+                  </form>
+                ` : `
+                  <form onsubmit="handleDriverSignUp(event)" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">Mobile Number</label>
+                      <div class="flex rounded-lg border border-slate-300 focus-within:border-blue-700 focus-within:ring-2 focus-within:ring-blue-700/15 overflow-hidden bg-white">
+                        <span class="px-3 py-2.5 text-sm text-slate-500 bg-slate-50 border-r border-slate-200 tabular-nums">+91</span>
+                        <input id="driver-phone-input" type="tel" maxlength="10" required value="${ui.phoneInput}" oninput="ui.phoneInput=this.value" placeholder="9823011223" class="w-full px-3 py-2.5 text-sm text-slate-900 tabular-nums focus:outline-none" />
+                      </div>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">New Password</label>
+                      <input id="driver-pass-input" type="password" minlength="6" required value="${ui.driverPassInput}" oninput="ui.driverPassInput=this.value" placeholder="At least 6 characters" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-medium text-slate-700 mb-1.5">Confirm Password</label>
+                      <input id="driver-confirm-pass-input" type="password" minlength="6" required value="${ui.driverConfirmPassInput}" oninput="ui.driverConfirmPassInput=this.value" placeholder="Re-enter password" class="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:border-blue-700 focus:ring-2 focus:ring-blue-700/15 focus:outline-none" />
+                    </div>
+                    <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
+                      Existing drivers can create a password again using the same mobile number to keep all existing bookings.
+                    </p>
+                    <button type="submit" class="w-full py-2.5 px-4 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-sm font-medium transition">
+                      Save Password &amp; Continue
                     </button>
                   </form>
-                `
-              ) : `
+                `}
+              ` : `
                 <form onsubmit="handleStaffLogin(event)" class="space-y-4">
                   <div>
                     <label class="block text-xs font-medium text-slate-700 mb-1.5">${ui.authRole === 'operator' ? 'Watchman / Gate ID' : 'Facility Admin ID'}</label>
@@ -1556,7 +1566,7 @@
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
               <div class="mb-6">
                 <h1 class="text-lg font-semibold text-slate-900">Developer Admin Login</h1>
-                <p class="text-xs text-slate-500 mt-1">Manage parking locations, SaaS subscriptions, and SMS gateway configuration.</p>
+                <p class="text-xs text-slate-500 mt-1">Manage parking locations and SaaS subscriptions.</p>
               </div>
 
               <form onsubmit="handleDeveloperLogin(event)" class="space-y-4">
@@ -1578,7 +1588,7 @@
             </div>
 
             <div class="mt-6 text-center">
-              <button type="button" onclick="backToOtpLogin()" class="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 font-medium">
+              <button type="button" onclick="backToLogin()" class="inline-flex items-center gap-1.5 text-xs text-slate-500 hover:text-slate-800 font-medium">
                 ${ICONS.arrowLeft} Back to User &amp; Facility Login
               </button>
             </div>
@@ -2265,22 +2275,13 @@
      */
     function renderDeveloperPortal(db) {
       const mrr = db.locations.reduce((acc, l) => acc + (l.subscription.status === 'ACTIVE' ? l.subscription.monthlyBilling : 0), 0);
-      const isHttpHosted = typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:');
-      const gateway = db.smsGateway || {
-        enabled: true,
-        mode: isHttpHosted ? 'express' : 'direct',
-        endpointUrl: 'http://192.168.213.230:8082',
-        authToken: '',
-        simSlot: 0,
-        expressUrl: isHttpHosted ? window.location.origin : 'http://localhost:3000'
-      };
 
       return `
         <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-6 border-b border-slate-200">
             <div>
               <h1 class="text-xl font-semibold text-slate-900">Platform Administration</h1>
-              <p class="text-sm text-slate-500 mt-0.5">Provision parking facilities, manage tenant subscriptions, and configure the Traccar SMS OTP service.</p>
+              <p class="text-sm text-slate-500 mt-0.5">Provision parking facilities and manage tenant subscriptions.</p>
             </div>
             <div class="flex items-center gap-4 text-xs bg-white border border-slate-200 rounded-lg px-4 py-2.5 tabular-nums">
               <span class="text-slate-500">Facilities: <strong class="text-slate-900">${db.locations.length}</strong></span>
@@ -2290,89 +2291,12 @@
           </div>
 
           <div class="mt-6 flex items-center gap-2 border-b border-slate-200">
-            ${[
-              { id: 'subscriptions', label: 'Locations & Subscriptions' },
-              { id: 'sms', label: 'SMS OTP Gateway (Traccar)' }
-            ].map(t => `
-              <button type="button" onclick="ui.devTab='${t.id}'; renderApp();" class="px-4 py-2.5 text-xs font-medium border-b-2 transition ${ui.devTab === t.id ? 'border-blue-700 text-blue-700' : 'border-transparent text-slate-600 hover:text-slate-900'}">
-                ${t.label}
-              </button>
-            `).join('')}
+            <button type="button" onclick="ui.devTab='subscriptions'; renderApp();" class="px-4 py-2.5 text-xs font-medium border-b-2 transition border-blue-700 text-blue-700">
+              Locations &amp; Subscriptions
+            </button>
           </div>
 
-          ${ui.devTab === 'sms' ? `
-            <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <div class="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-6">
-                <h2 class="text-sm font-semibold text-slate-900">Traccar SMS Gateway Configuration</h2>
-                <p class="text-xs text-slate-500 mt-1 mb-5">When hosted on Vercel (<span class="font-mono text-slate-700">https://</span>), enter a public HTTPS tunnel URL (from ngrok or Pinggy) below to send live SIM SMS from the cloud.</p>
-
-                <form onsubmit="devSaveSmsGateway(event)" class="space-y-4">
-                  <label class="flex items-center justify-between p-3.5 rounded-lg border border-slate-200 cursor-pointer">
-                    <div>
-                      <p class="text-xs font-semibold text-slate-900">Enable Live SMS OTP Dispatch</p>
-                      <p class="text-xs text-slate-500">Send 6-digit OTPs ("ParkShow OTP Is XXXXXX") with 60s cooldown &amp; 5m expiry</p>
-                    </div>
-                    <input id="dev-sms-enabled" type="checkbox" ${gateway.enabled ? 'checked' : ''} class="w-4 h-4 accent-blue-700" />
-                  </label>
-
-                  <div class="grid sm:grid-cols-2 gap-4">
-                    <div>
-                      <label class="block text-xs font-medium text-slate-700 mb-1.5">Dispatch Mode</label>
-                      <select id="dev-sms-mode" class="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none">
-                        <option value="express" ${gateway.mode === 'express' ? 'selected' : ''}>Backend Server (/send-otp)</option>
-                        <option value="direct" ${gateway.mode !== 'express' ? 'selected' : ''}>Direct Browser Request</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label class="block text-xs font-medium text-slate-700 mb-1.5">SIM Slot</label>
-                      <select id="dev-sms-slot" class="w-full px-3 py-2.5 text-sm rounded-lg border border-slate-300 bg-white focus:border-blue-700 focus:outline-none">
-                        <option value="0" ${Number(gateway.simSlot ?? 0) === 0 ? 'selected' : ''}>Slot 0 (SIM 1)</option>
-                        <option value="1" ${Number(gateway.simSlot ?? 0) === 1 ? 'selected' : ''}>Slot 1 (SIM 2)</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Traccar Gateway URL (Local IP or Public HTTPS Tunnel)</label>
-                    <input id="dev-sms-url" type="url" required value="${gateway.endpointUrl}" placeholder="http://192.168.213.230:8082 or https://xxxx.ngrok-free.app" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
-                  </div>
-
-                  <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Traccar Authorization Token</label>
-                    <input id="dev-sms-token" type="text" required value="${gateway.authToken}" placeholder="" class="w-full px-3.5 py-2.5 text-sm font-mono rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
-                  </div>
-
-                  <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1.5">API Server Origin</label>
-                    <input id="dev-sms-express-url" type="url" value="${isHttpHosted ? window.location.origin : (gateway.expressUrl || 'http://localhost:3000')}" placeholder="http://localhost:3000" class="w-full px-3.5 py-2.5 text-sm tabular-nums rounded-lg border border-slate-300 focus:border-blue-700 focus:outline-none" />
-                  </div>
-
-                  <button type="submit" class="px-5 py-2.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium">
-                    Save OTP Settings
-                  </button>
-                </form>
-              </div>
-
-              <div class="lg:col-span-5 bg-white rounded-xl border border-slate-200 p-6">
-                <h2 class="text-sm font-semibold text-slate-900">Test SIM OTP Delivery</h2>
-                <p class="text-xs text-slate-500 mt-1 mb-5">Send a test OTP (<span class="font-mono text-slate-700">ParkShow OTP Is XXXXXX</span>) via <span class="font-mono text-slate-700">${gateway.endpointUrl}</span>.</p>
-
-                <form onsubmit="devTestSmsGateway(event)" class="space-y-4">
-                  <div>
-                    <label class="block text-xs font-medium text-slate-700 mb-1.5">Recipient Mobile Number</label>
-                    <div class="flex rounded-lg border border-slate-300 overflow-hidden bg-white">
-                      <span class="px-3 py-2.5 text-sm text-slate-500 bg-slate-50 border-r border-slate-200 tabular-nums">+91</span>
-                      <input id="dev-sms-test-phone" type="tel" maxlength="10" required placeholder="9876543210" class="w-full px-3 py-2.5 text-sm tabular-nums focus:outline-none" />
-                    </div>
-                  </div>
-                  <button type="submit" class="w-full py-2.5 px-4 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-medium">
-                    Send Test SMS
-                  </button>
-                </form>
-              </div>
-            </div>
-          ` : `
-            <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div class="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <div class="lg:col-span-4">
                 <div class="bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
                   <h2 class="text-sm font-semibold text-slate-900 mb-4">Add Parking Location</h2>
@@ -2491,7 +2415,6 @@
                 </div>
               </div>
             </div>
-          `}
         </div>
       `;
     }
@@ -2510,7 +2433,7 @@
       renderHeader(sess, db);
 
       if (!sess) {
-        root.innerHTML = ui.authView === 'platform' ? renderPlatformLogin() : renderOtpLogin();
+        root.innerHTML = ui.authView === 'platform' ? renderPlatformLogin() : renderAuthLogin();
         return;
       }
 

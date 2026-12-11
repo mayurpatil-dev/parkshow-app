@@ -12,14 +12,6 @@
   ],
   "routes": [
     {
-      "src": "/send-otp",
-      "dest": "/server.js"
-    },
-    {
-      "src": "/verify-otp",
-      "dest": "/server.js"
-    },
-    {
       "src": "/api/health",
       "dest": "/server.js"
     },

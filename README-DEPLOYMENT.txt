@@ -1,5 +1,13 @@
 # ParkShow — Vercel deployment
 
+
+NCsgzsoMrNN4Nz8mqDKiSI9Nj1lHxxb5L9If2CXxJqi7KhEP4oXtxBbwGvi9SUwmhLFv5eq5O0nsRifc
+
+
+
+
+
+
 ## Project files
 - `index.html` — full ParkShow frontend with server-only OTP flow.
 - `server.js` — Express API for sending and verifying OTPs.
